@@ -1,0 +1,6 @@
+{
+  "name": "Sales Engine — پلتفرم هوش فروش و مدیریت کمپین",
+  "description": "پلتفرم جامع هوش فروش، طراحی کمپین، ویرایشگر بصری قیف بازاریابی، ردیابی تماس‌های ورودی و پایپ‌لاین فروش (نسخه دمو فارسی RTL)",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

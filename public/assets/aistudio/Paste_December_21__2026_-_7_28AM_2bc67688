@@ -1,0 +1,1623 @@
+# Sales Engine
+## System Logic, Business Rules & UX Specification
+
+**Document Version:** 0.2  
+**Product Type:** AI-Powered Sales Intelligence & Campaign Management Platform  
+**Prototype Environment:** Google AI Studio  
+**Interface:** Persian / RTL  
+**Visual Direction:** Dark SaaS Dashboard  
+**Campaign Builder:** Hybrid Wizard + Visual Workflow Canvas  
+**Prototype Mode:** Interactive Frontend with Shared Mock Data
+
+---
+
+# PART 1 — PRODUCT PHILOSOPHY
+
+## 1.1. نرم‌افزار دقیقاً چه کاری انجام می‌دهد؟
+
+Sales Engine یک سیستم هوشمند برای طراحی، مدیریت و اجرای فرایند جذب مشتری و فروش برای محصولات و خدمات مختلف است.
+
+کاربر محصولات و خدمات خود را در سیستم ثبت می‌کند. سپس برای هر محصول، کمپین‌های بازاریابی و فروش مستقل ایجاد می‌کند.
+
+سیستم با استفاده از منابع اطلاعاتی، شرکت‌ها و مشتریان بالقوه را پیدا می‌کند، درباره آن‌ها تحقیق می‌کند، میزان تناسبشان با محصول را می‌سنجد، پیشنهاد فروش مناسبی طراحی می‌کند و آن‌ها را وارد قیف ارتباطی کمپین می‌کند.
+
+در ادامه، Agentها بر اساس دستورالعمل هر کمپین و مرحله‌ای که مخاطب در آن قرار دارد، اقدامات مختلفی انجام می‌دهند.
+
+هدف نهایی، ایجاد فرصت‌های واقعی فروش و افزایش تماس‌های ورودی واجد شرایط است.
+
+## 1.2. اصل اساسی طراحی سیستم
+
+سیستم نباید صرفاً مجموعه‌ای از ابزارهای مستقل باشد.
+
+تمام بخش‌ها باید به یکدیگر متصل باشند و اطلاعات یکدیگر را درک کنند.
+
+برای مثال:
+
+- محصول مشخص می‌کند چه چیزی فروخته می‌شود.
+- کمپین مشخص می‌کند به چه کسانی و با چه استراتژی فروخته می‌شود.
+- Audience مشخص می‌کند چه کسانی واجد شرایط ورود به کمپین هستند.
+- Discovery مخاطبان احتمالی را پیدا می‌کند.
+- Research درباره آن‌ها اطلاعات بیشتری جمع‌آوری می‌کند.
+- Qualification میزان تناسب آن‌ها را ارزیابی می‌کند.
+- Campaign Workflow مشخص می‌کند چه اقداماتی باید انجام شود.
+- Communication Layer ارتباطات را مدیریت می‌کند.
+- Inbound Telephony تماس‌های ورودی را دریافت و ثبت می‌کند.
+- Sales Pipeline فرصت فروش را تا نتیجه نهایی دنبال می‌کند.
+- Analytics عملکرد واقعی کل سیستم را اندازه‌گیری می‌کند.
+
+تمام این فرایند باید در یک محیط یکپارچه قابل مشاهده و مدیریت باشد.
+
+---
+
+# PART 2 — CORE BUSINESS LOGIC
+
+## 2.1. موجودیت‌های اصلی سیستم
+
+سیستم باید بر اساس موجودیت‌های زیر طراحی شود.
+
+### 1. Product
+
+محصول یا خدمتی که قصد فروش آن را داریم.
+
+هر محصول یک موجودیت مستقل است و می‌تواند چندین کمپین داشته باشد.
+
+ارتباطات:
+- هر Product می‌تواند چند Campaign داشته باشد.
+- هر Product می‌تواند به تعداد زیادی Company مرتبط شود.
+- هر Product دارای اطلاعات، فایل‌ها، پیشنهادهای فروش و Knowledge Base اختصاصی است.
+
+### 2. Campaign
+
+کمپینی که برای فروش یک محصول یا خدمت ایجاد می‌شود.
+
+هر Campaign دارای:
+- محصول مرتبط
+- بازار هدف
+- تعریف مشتری ایده‌آل
+- استراتژی جذب مشتری
+- منابع اطلاعاتی
+- قوانین Qualification
+- Marketing Funnel
+- Agent Configuration
+- کانال‌های ارتباطی
+- پیشنهادهای فروش
+- KPI
+- بودجه و محدودیت‌ها
+
+است.
+
+یک کمپین نباید منطق کمپین دیگر را به‌صورت ناخواسته تغییر دهد.
+
+### 3. Company
+
+شرکت، فروشگاه، گالری، سازمان یا کسب‌وکاری که در جریان تحقیق شناسایی شده است.
+
+هر Company یک پروفایل مرکزی و یکتا دارد.
+
+یک شرکت می‌تواند:
+- برای چند محصول مناسب باشد.
+- در چند کمپین شناسایی شود.
+- چند مخاطب یا تصمیم‌گیرنده داشته باشد.
+- در طول زمان اطلاعات جدیدی دریافت کند.
+
+اطلاعات شرکت نباید برای هر کمپین دوباره به‌صورت یک شرکت مستقل ثبت شود.
+
+### 4. Contact
+
+فرد حقیقی مرتبط با یک شرکت.
+
+مثلاً مدیرعامل، مدیر فروش، مسئول خرید یا صاحب فروشگاه.
+
+یک شرکت می‌تواند چند Contact داشته باشد.
+
+Contact می‌تواند از طریق چند کانال ارتباطی شناخته شود، اما وضعیت اجازه تماس، انصراف و ترجیحات ارتباطی باید برای هر شناسه و کانال مشخص باشد.
+
+### 5. Prospect Match
+
+رابطه تناسب میان یک شرکت یا مخاطب با یک محصول.
+
+این موجودیت مشخص می‌کند:
+- چرا این شرکت برای این محصول مناسب است؟
+- کدام شواهد این تناسب را تأیید می‌کنند؟
+- چه نیاز احتمالی دارد؟
+- امتیاز تناسب چقدر است؟
+- چه پیشنهادی برای آن مناسب است؟
+
+مثلاً یک گالری هنری ممکن است برای محصولات مینای خانه‌بندی مناسب باشد، اما برای نرم‌افزار پشتیبانی مشتری تناسب چندانی نداشته باشد.
+
+تناسب باید محصول‌محور باشد، نه صرفاً شرکت‌محور.
+
+### 6. Campaign Enrollment
+
+رابطه حضور یک Company یا Contact در یک کمپین.
+
+این موجودیت وضعیت پیشرفت مخاطب در کمپین را نگهداری می‌کند.
+
+برای مثال یک شرکت ممکن است:
+- در کمپین فروش نرم‌افزار پشتیبانی در مرحله Qualified باشد.
+- در کمپین فروش زیورآلات هنری اصلاً حضور نداشته باشد.
+- در کمپین دیگری قبلاً ارتباط دریافت کرده باشد.
+
+وضعیت مخاطب در هر کمپین مستقل است.
+
+### 7. Conversation
+
+مجموعه تعاملات ارتباطی میان سیستم و مخاطب.
+
+می‌تواند شامل:
+- پیامک
+- WhatsApp
+- Telegram
+- Email
+- سایر کانال‌های متصل
+
+باشد.
+
+### 8. Call
+
+یک رویداد تلفنی که از طریق سیستم VoIP ثبت می‌شود.
+
+اطلاعات آن شامل:
+- شماره تماس‌گیرنده
+- شماره مقصد
+- زمان تماس
+- مدت تماس
+- وضعیت پاسخگویی
+- Campaign Attribution
+- مخاطب مرتبط
+- نتیجه تماس
+- یادداشت فروش
+
+است.
+
+### 9. Opportunity
+
+فرصت فروش که پس از شناسایی علاقه‌مندی واقعی مخاطب ایجاد می‌شود.
+
+این موجودیت در Sales Pipeline مدیریت می‌شود.
+
+### 10. Agent Run
+
+هر بار اجرای یک Agent باید به‌عنوان یک رویداد مستقل ثبت شود.
+
+شامل:
+- Agent
+- وظیفه
+- ورودی‌ها
+- خروجی
+- وضعیت اجرا
+- زمان اجرا
+- هزینه تخمینی
+- خطا یا موفقیت
+- اقدامات انجام‌شده
+- شناسه کمپین و مخاطب مرتبط
+
+است.
+
+---
+
+# PART 3 — RELATIONSHIP MODEL
+
+## 3.1. منطق ارتباط موجودیت‌ها
+
+ساختار کلی سیستم به این شکل است:
+
+Product
+  └── Campaigns
+       ├── Audience Definition
+       ├── Data Sources
+       ├── Qualification Rules
+       ├── Marketing Workflow
+       ├── Agent Configuration
+       ├── Offers & Messages
+       └── Enrollments
+             ├── Company
+             ├── Contact
+             ├── Product Match
+             ├── Research Evidence
+             ├── Qualification Result
+             ├── Funnel Position
+             ├── Conversations
+             ├── Calls
+             └── Sales Opportunity
+
+اصل مهم: Company و Contact موجودیت‌های مرکزی هستند. Campaign Enrollment موقعیت یک مخاطب در یک کمپین خاص را مشخص می‌کند.
+
+هیچ کمپینی نباید باعث ایجاد نسخه تکراری از Company یا Contact شود.
+
+تمام اطلاعات جدید باید ابتدا با داده‌های موجود تطبیق داده شوند.
+
+## 3.2. قوانین جلوگیری از داده تکراری
+
+هنگام ورود اطلاعات جدید:
+- دامنه وب‌سایت شرکت بررسی شود.
+- شماره تلفن‌های موجود مقایسه شوند.
+- اطلاعات ایمیل و شناسه‌های دیگر بررسی شوند.
+- نام شرکت به‌تنهایی معیار قطعی تشخیص تکراری بودن نباشد.
+- در صورت احتمال تکراری بودن، رکورد برای بررسی نمایش داده شود.
+
+اگر شرکت قبلاً وجود داشته باشد:
+اطلاعات جدید به پروفایل همان شرکت اضافه شود، نه اینکه شرکت جدید ایجاد شود.
+
+اگر مخاطب قبلاً وجود داشته باشد:
+اطلاعات Contact به‌روزرسانی شود و فقط Campaign Enrollment جدید ساخته شود.
+
+---
+
+# PART 4 — PRODUCT MANAGEMENT LOGIC
+
+## 4.1. نقش Product در سیستم
+
+Product مرجع اصلی اطلاعاتی است که Agentها اجازه دارند از آن برای ارائه پیشنهاد فروش استفاده کنند.
+
+هر محصول باید دارای اطلاعات تأییدشده باشد تا Agent نتواند ادعاهای ساختگی تولید کند.
+
+### Product Information Structure
+
+1. Identity:
+- نام
+- دسته‌بندی
+- نوع محصول
+- برند
+- وضعیت فعال بودن
+
+2. Description:
+- توضیحات
+- ویژگی‌ها
+- امکانات
+- کاربردها
+- مزایای اصلی
+
+3. Commercial Information:
+- قیمت
+- محدوده قیمت
+- شرایط خرید
+- شرایط پرداخت
+- حداقل سفارش
+- تخفیف‌های مجاز
+- شرایط عمده‌فروشی
+
+4. Target Markets:
+- صنایع هدف
+- کشورهای هدف
+- مشتریان مناسب
+- مشتریان نامناسب
+
+5. Competitive Advantage:
+- مزیت رقابتی
+- تفاوت با رقبا
+- دلایل انتخاب محصول
+
+6. Sales Assets:
+- تصاویر
+- کاتالوگ
+- فایل معرفی
+- ویدئو
+- لینک دمو
+- صفحه فرود
+
+7. Knowledge Base:
+- سؤالات پرتکرار
+- پاسخ‌های تأییدشده
+- اعتراضات رایج
+- پاسخ به اعتراضات
+- ادعاهای غیرمجاز
+- محدودیت‌های محصول
+
+## 4.2. Product Readiness
+
+هر محصول دارای یک وضعیت آمادگی برای کمپین باشد.
+
+Draft:
+اطلاعات هنوز کامل نیست.
+
+Needs Review:
+اطلاعات وارد شده اما نیازمند تأیید است.
+
+Ready:
+اطلاعات لازم برای ایجاد کمپین آماده است.
+
+Archived:
+محصول دیگر فعال نیست.
+
+سیستم هنگام ایجاد کمپین باید بررسی کند اطلاعات ضروری محصول موجود و تأییدشده باشند.
+
+---
+
+# PART 5 — CAMPAIGN BUILDER LOGIC
+
+این مهم‌ترین بخش نرم‌افزار است.
+
+Campaign Builder باید ترکیبی از یک Wizard و یک Visual Workflow Canvas باشد.
+
+## 5.1. ساخت کمپین در Wizard
+
+ساخت کمپین از چند مرحله تشکیل می‌شود.
+
+### Step 1: Basic Information
+
+کاربر مشخص می‌کند:
+- نام کمپین
+- محصول مرتبط
+- توضیحات
+- هدف کمپین
+- نوع کمپین
+- بازار جغرافیایی
+- تاریخ شروع
+- تاریخ پایان
+
+### Step 2: Ideal Customer Profile
+
+کاربر تعریف می‌کند چه شرکت‌ها و افرادی مخاطب کمپین هستند.
+
+مشخصات:
+- صنعت
+- نوع کسب‌وکار
+- اندازه شرکت
+- موقعیت جغرافیایی
+- نوع مشتری
+- ویژگی‌های مطلوب
+- ویژگی‌های نامطلوب
+- نقش تصمیم‌گیرنده
+- نیازهای احتمالی
+
+کاربر می‌تواند چندین معیار مثبت و منفی تعیین کند.
+
+مثلاً:
+
+Positive Criteria:
+- فروشگاه زیورآلات
+- فروشنده محصولات هنری
+- دارای وب‌سایت فعال
+- دارای امکان خرید عمده
+
+Negative Criteria:
+- فروشگاه صرفاً پوشاک
+- فعالیت متوقف‌شده
+- عدم تناسب با سطح قیمت محصول
+
+### Step 3: Discovery Strategy
+
+در این مرحله مشخص می‌شود سیستم از کجا باید مشتری پیدا کند.
+
+مثال منابع:
+- Search Engines
+- Google Maps / Places
+- Business Directories
+- Company Websites
+- Public Social Profiles
+- User-Provided Lists
+- External Data Providers
+
+برای هر منبع، قابلیت فعال یا غیرفعال شدن وجود داشته باشد.
+
+تنظیمات:
+- محدوده جغرافیایی
+- کلیدواژه‌ها
+- تعداد سرنخ موردنظر
+- نوع اطلاعات مورد نیاز
+- زمان‌بندی جمع‌آوری
+- سقف هزینه
+
+### Step 4: Qualification Rules
+
+تعریف معیارهایی که مشخص می‌کنند آیا مخاطب ارزش ورود به کمپین را دارد یا خیر.
+
+امتیاز پیشنهادی از ۱۰۰:
+
+- Industry Fit
+- Product Relevance
+- Business Activity
+- Buying Signals
+- Contact Quality
+- Decision Maker Availability
+
+هر معیار وزن قابل تنظیم داشته باشد.
+
+سیستم باید علاوه بر Score، دلایل امتیازدهی را نیز ذخیره کند.
+
+مثلاً:
+
+Company Fit Score: 84/100
+
+Positive Evidence:
+- محصولات مشابه می‌فروشد.
+- فروشگاه فعال دارد.
+- در دسته صنایع‌دستی فعالیت می‌کند.
+
+Missing Evidence:
+- حجم خرید عمده مشخص نیست.
+
+Qualification Result:
+Qualified / Review Required / Disqualified
+
+امتیاز به‌تنهایی نباید جای شواهد را بگیرد.
+
+### Step 5: Marketing Funnel Design
+
+کاربر مشخص می‌کند کمپین چطور باید مشتری را از مرحله شناسایی به مرحله تماس و علاقه‌مندی منتقل کند.
+
+این قسمت وارد Visual Workflow Canvas می‌شود.
+
+### Step 6: Offer & CTA
+
+تعریف پیشنهاد فروش:
+
+- Offer Title
+- Offer Description
+- Main Value Proposition
+- Customer Benefit
+- Call To Action
+- Contact Information
+- Demo / Catalog / Landing Page
+
+پیشنهاد باید بر اساس نوع مشتری و نیاز احتمالی او قابل شخصی‌سازی باشد.
+
+### Step 7: KPI & Limits
+
+تعریف اهداف کمپین:
+
+- Target Qualified Prospects
+- Target Inbound Calls
+- Target Qualified Inbound Calls
+- Target Meetings
+- Target Sales
+- Target Revenue
+- Maximum Campaign Budget
+- Maximum Contacts Per Day
+- Maximum Communication Attempts
+
+### Step 8: Review & Approval
+
+نمایش خلاصه کامل کمپین.
+
+پیش از فعال‌سازی، سیستم باید موارد ناقص و تعارض‌های احتمالی را نمایش دهد.
+
+کاربر می‌تواند:
+- Save Draft
+- Back to Edit
+- Run Test
+- Approve Campaign
+- Activate Campaign
+
+را انتخاب کند.
+
+هیچ کمپینی بدون اعتبارسنجی و تأیید نهایی فعال نشود.
+
+---
+
+# PART 6 — VISUAL WORKFLOW CANVAS
+
+## 6.1. منطق Canvas
+
+Canvas یک محیط بصری شبیه ابزارهای Workflow Automation است.
+
+هر مرحله یک Node مستقل است.
+
+کاربر Nodeها را اضافه می‌کند، آن‌ها را به هم وصل می‌کند و تنظیماتشان را تغییر می‌دهد.
+
+Canvas باید قابلیت:
+- اضافه کردن Node
+- حذف Node
+- اتصال Nodeها
+- تغییر ترتیب
+- نمایش وضعیت اجرا
+- تنظیم هر Node
+- تست Workflow
+- اعتبارسنجی
+- ذخیره نسخه جدید
+
+را داشته باشد.
+
+## 6.2. انواع Node
+
+### A. Start Node
+
+نقطه شروع کمپین یا ورود مخاطب به قیف.
+
+### B. Discovery Node
+
+پیدا کردن شرکت‌ها و مخاطبان بر اساس مشخصات Audience.
+
+Configuration:
+- Data Sources
+- Keywords
+- Geography
+- Search Limits
+- Expected Output
+
+### C. Research Node
+
+تحقیق درباره شرکت یا مخاطب.
+
+Configuration:
+- Website Analysis
+- Business Description
+- Contact Research
+- Product Relevance
+- Evidence Collection
+
+### D. Qualification Node
+
+امتیازدهی و تصمیم‌گیری درباره مناسب بودن مخاطب.
+
+Output:
+- Score
+- Evidence
+- Qualification Status
+- Recommended Offer
+
+### E. Human Review Node
+
+توقف Workflow و درخواست تأیید انسانی.
+
+کاربر می‌تواند:
+- Approve
+- Reject
+- Edit
+- Skip
+- Request More Research
+
+را انتخاب کند.
+
+### F. AI Agent Node
+
+اجرای وظیفه اختصاصی یک Agent.
+
+Configuration:
+- Agent Role
+- Instructions
+- Context
+- Tools
+- Input Variables
+- Expected Output
+- Success Conditions
+
+### G. Communication Node
+
+طراحی یا اجرای ارتباط از یک کانال.
+
+Configuration:
+- Channel
+- Contact
+- Message Template
+- Personalization Variables
+- CTA
+- Approval Requirement
+
+کانال‌ها:
+- SMS
+- WhatsApp
+- Telegram
+- Email
+
+هر کانال باید وضعیت مجاز بودن ارتباط و محدودیت‌های اجرایی خود را کنترل کند.
+
+### H. Wait Node
+
+انتظار برای مدت زمان مشخص.
+
+مثلاً:
+- ۲۴ ساعت
+- ۳ روز
+- ۷ روز
+
+### I. Condition / Branch Node
+
+تصمیم‌گیری بر اساس شرط.
+
+مثلاً:
+- آیا مخاطب پاسخ داده است؟
+- آیا درخواست اطلاعات کرده است؟
+- آیا روی لینک کلیک کرده است؟
+- آیا تماس ورودی داشته است؟
+- آیا زمان پیگیری رسیده است؟
+
+هر خروجی Branch می‌تواند به مرحله متفاوتی متصل شود.
+
+### J. Sales Handoff Node
+
+انتقال مخاطب علاقه‌مند به Sales Pipeline.
+
+### K. End Node
+
+پایان مسیر مخاطب در این کمپین.
+
+## 6.3. تنظیمات هر Node
+
+با کلیک روی یک Node، پنل تنظیمات آن در سمت راست Canvas باز شود.
+
+این پنل دارای بخش‌های زیر باشد:
+
+- General
+- Instructions
+- Inputs
+- Tools
+- Conditions
+- Outputs
+- Scheduling
+- Error Handling
+
+کاربر باید بتواند متغیرهای ورودی را از اطلاعات محصول، شرکت، مخاطب و کمپین انتخاب کند.
+
+مثلاً:
+
+{{company.name}}
+
+{{company.website}}
+
+{{company.industry}}
+
+{{product.name}}
+
+{{product.benefits}}
+
+{{prospect.fit_score}}
+
+{{prospect.research_summary}}
+
+{{campaign.offer}}
+
+{{campaign.cta}}
+
+## 6.4. Workflow Validation
+
+سیستم پیش از فعال‌سازی Canvas را اعتبارسنجی کند.
+
+موارد خطا:
+- Node شروع وجود ندارد.
+- یک Node ضروری به مرحله بعد وصل نیست.
+- متغیر مورد استفاده تعریف نشده است.
+- Agent خروجی مورد انتظار مشخصی ندارد.
+- کانال ارتباطی پیکربندی نشده است.
+- مسیر مشخصی برای خطا وجود ندارد.
+- هیچ مسیر پایان معتبری وجود ندارد.
+
+Validation Panel باید خطاها و هشدارها را نمایش دهد و با کلیک روی هر خطا کاربر را به Node مربوطه منتقل کند.
+
+## 6.5. Workflow Execution
+
+اجرای Workflow برای هر مخاطب باید به‌صورت مستقل انجام شود.
+
+مثلاً اگر ۱۰۰ مخاطب وارد کمپین شوند، هرکدام وضعیت پیشرفت مستقل خود را خواهند داشت.
+
+مخاطب اول می‌تواند در مرحله Research باشد، مخاطب دوم در انتظار تأیید انسانی و مخاطب سوم وارد Sales Pipeline شده باشد.
+
+اجرای یک مرحله نباید باعث تغییر وضعیت همه مخاطبان شود.
+
+هر اجرای Node باید نتیجه، زمان، ورودی، خروجی و خطای احتمالی خود را ثبت کند.
+
+---
+
+# PART 7 — MARKETING FUNNEL VS SALES PIPELINE
+
+این دو مفهوم باید کاملاً مجزا باشند.
+
+## 7.1. Marketing Funnel
+
+Marketing Funnel مسئول جذب و ایجاد علاقه است.
+
+یک نمونه:
+
+1. Discovered
+2. Researched
+3. Qualified
+4. Approved
+5. Entered Campaign
+6. Initial Outreach
+7. Follow-up
+8. Responded
+9. Interested
+10. Sales Handoff
+
+مسیرها باید قابل تغییر باشند.
+
+همه مخاطبان الزاماً همه مراحل را طی نمی‌کنند.
+
+برای مثال اگر یک مخاطب از طریق تماس ورودی مستقیماً علاقه‌مندی نشان دهد، می‌تواند بدون طی کردن تمام مراحل ارتباطی وارد Sales Pipeline شود.
+
+## 7.2. Sales Pipeline
+
+Sales Pipeline مسئول مدیریت فرصت واقعی فروش است.
+
+مراحل پیشنهادی:
+
+1. New Opportunity
+2. Contacted
+3. Qualified
+4. Meeting / Demo
+5. Quote / Proposal
+6. Negotiation
+7. Won
+8. Lost
+
+هر Opportunity باید دارای:
+- محصول
+- Company
+- Contact
+- Campaign Source
+- Estimated Value
+- Probability
+- Expected Close Date
+- Assigned User
+- Next Action
+- Loss Reason
+
+باشد.
+
+فروش موفق باید به‌صورت مستقیم در Analytics قابل مشاهده باشد.
+
+---
+
+# PART 8 — OUTREACH AND COMMUNICATION LOGIC
+
+## 8.1. اصل ارتباط
+
+سیستم باید برای هر مخاطب بر اساس:
+- اطلاعات واقعی شرکت
+- محصول مرتبط
+- نیاز احتمالی
+- شرایط کمپین
+- مرحله قیف
+- سابقه ارتباطات
+
+محتوای ارتباطی مناسب تولید کند.
+
+متن نباید صرفاً یک پیام ثابت با جایگزینی نام شرکت باشد.
+
+## 8.2. Message Personalization
+
+هر پیام باید شامل سه بخش باشد:
+
+1. Context: دلیل انتخاب این کسب‌وکار.
+2. Value: پیشنهاد و منفعت مرتبط.
+3. CTA: اقدام بعدی مشخص.
+
+Agent باید بتواند پیشنهادهای متفاوتی تولید کند و از بین آن‌ها پیشنهاد مناسب را انتخاب کند.
+
+## 8.3. Communication Controls
+
+قبل از ارسال:
+- وضعیت کانال بررسی شود.
+- امکان قانونی و قراردادی ارتباط بررسی شود.
+- سابقه ارسال به مخاطب بررسی شود.
+- Duplicate Message کنترل شود.
+- وضعیت Opt-out بررسی شود.
+- محدودیت تعداد و زمان ارسال کنترل شود.
+- در صورت نیاز تأیید انسانی دریافت شود.
+
+پیام اولیه ناخواسته نباید صرفاً با اتکا به امکان فنی اتصال یک حساب ارسال شود.
+
+Do Not Contact باید یک قاعده سراسری و غیرقابل دور زدن توسط Agentها باشد.
+
+## 8.4. Reply Handling
+
+پاسخ دریافتی باید دسته‌بندی شود:
+
+- Interested
+- Asking for Details
+- Requesting Price
+- Requesting Demo
+- Not Interested
+- Wrong Contact
+- Referral to Another Person
+- Opt-out
+- Unclear
+
+بر اساس نتیجه:
+- درخواست دمو به Sales Pipeline منتقل شود.
+- درخواست قیمت به مسئول فروش اطلاع داده شود.
+- انصراف باعث توقف ارتباطات تبلیغاتی شود.
+- معرفی شخص دیگر باعث ایجاد یا بررسی Contact جدید شود.
+- پاسخ نامشخص برای بررسی انسانی ارجاع داده شود.
+
+---
+
+# PART 9 — INBOUND TELEPHONY ENGINE
+
+## 9.1. اولویت اصلی سیستم
+
+هدف اصلی جذب تماس‌های ورودی واجد شرایط است.
+
+تعداد پیام‌های ارسالی و تعداد مخاطبان استخراج‌شده معیار موفقیت نهایی نیستند.
+
+## 9.2. Call Tracking
+
+تماس‌ها باید تا حد ممکن به کمپین منبع خود منتسب شوند.
+
+روش پیشنهادی:
+- استفاده از شماره ورودی اختصاصی برای کمپین‌ها در صورت امکان.
+- اتصال شماره‌ها به VoIP اصلی.
+- ثبت شماره مقصد در زمان دریافت تماس.
+- اتصال تماس به کمپین مربوطه.
+- تطبیق Caller ID با Company و Contact موجود.
+
+اگر اطلاعات کافی برای انتساب وجود نداشته باشد، تماس با وضعیت Attribution Unknown ذخیره شود.
+
+سیستم نباید منبع تماس را حدس بزند.
+
+## 9.3. Incoming Call Events
+
+هنگام ورود تماس:
+
+1. دریافت رویداد تماس از سرویس تلفنی.
+2. ثبت Caller ID.
+3. ثبت شماره مقصد و DID.
+4. یافتن Company یا Contact متناظر.
+5. بررسی سابقه تماس‌ها.
+6. بررسی کمپین مربوطه.
+7. نمایش Live Call Card در داشبورد.
+8. مسیریابی تماس به تلفن کارگاه.
+
+## 9.4. Live Call Interface
+
+در صفحه تماس زنده نمایش داده شود:
+
+- شماره تماس‌گیرنده
+- نام مخاطب در صورت شناسایی
+- نام شرکت
+- محصولات مرتبط
+- کمپین منبع
+- Fit Score
+- سابقه تعاملات
+- پیشنهاد فروش
+- آخرین پیام
+- یادداشت‌های قبلی
+
+## 9.5. After Call
+
+پس از پایان تماس، نتیجه باید ثبت شود.
+
+Call Outcome:
+- Unqualified
+- Interested
+- Demo Requested
+- Price Requested
+- Follow-up Required
+- Negotiation
+- Won
+- Lost
+
+کاربر بتواند یادداشت ثبت کند و برای پیگیری وظیفه ایجاد کند.
+
+اگر تماس ازدست‌رفته باشد:
+- Missed Call ثبت شود.
+- یک Follow-up Task ایجاد شود.
+- اعلان به مسئول فروش ارسال شود.
+
+## 9.6. تماس‌های ناشناس
+
+اگر Caller ID در دیتابیس موجود نباشد:
+
+- یک تماس ناشناس جدید نمایش داده شود.
+- امکان ساخت Company یا Contact وجود داشته باشد.
+- کاربر بتواند تماس را به یک مخاطب موجود متصل کند.
+- امکان ثبت آن به‌عنوان تماس عمومی وجود داشته باشد.
+
+---
+
+# PART 10 — AGENT ORCHESTRATION
+
+## 10.1. نقش Agentها
+
+Agentها مسئول انجام وظایف هوشمند در بخش‌های مختلف سیستم هستند.
+
+اما هیچ Agent نباید بدون محدودیت به کل سیستم دسترسی داشته باشد.
+
+هر Agent دارای:
+- Role
+- Instructions
+- Allowed Tools
+- Allowed Data
+- Input Schema
+- Output Schema
+- Execution Limits
+- Permission Level
+
+باشد.
+
+## 10.2. Agentهای پیشنهادی
+
+### Campaign Strategist
+کمک به طراحی استراتژی کمپین و پیشنهاد Funnel.
+
+### Discovery Agent
+پیدا کردن کسب‌وکارها و مخاطبان بالقوه.
+
+### Research Agent
+تحقیق درباره شرکت‌ها و جمع‌آوری شواهد.
+
+### Qualification Agent
+امتیازدهی مخاطبان و تعیین تناسب محصول.
+
+### Offer Strategist
+طراحی پیشنهاد مناسب برای هر گروه از مشتریان.
+
+### Outreach Writer
+تولید پیام‌های شخصی‌سازی‌شده.
+
+### Conversation Handler
+دسته‌بندی و مدیریت پاسخ مخاطبان.
+
+### Sales Assistant
+کمک به مسئول فروش در مدیریت فرصت‌ها و پیگیری‌ها.
+
+### Campaign Analyst
+تحلیل عملکرد کمپین و پیشنهاد بهینه‌سازی.
+
+## 10.3. Agent Execution
+
+تمام اجراهای Agent باید تحت کنترل Orchestrator انجام شوند.
+
+Orchestrator:
+- بررسی می‌کند آیا وظیفه قابل اجراست.
+- ورودی معتبر را فراهم می‌کند.
+- ابزار مجاز را در اختیار Agent قرار می‌دهد.
+- خروجی ساختاریافته دریافت می‌کند.
+- نتیجه را اعتبارسنجی می‌کند.
+- در صورت نیاز درخواست تأیید انسانی می‌دهد.
+- خروجی را ذخیره می‌کند.
+- مرحله بعدی را اجرا یا متوقف می‌کند.
+
+Agent نباید بتواند مستقیماً وضعیت‌های مهم دیتابیس را بدون اعتبارسنجی تغییر دهد.
+
+## 10.4. Human Approval
+
+در عملیات حساس امکان تأیید انسانی ضروری است.
+
+مثلاً:
+- تأیید استراتژی کمپین
+- تأیید گروه اولیه مخاطبان
+- تأیید پیام‌های جدید
+- فعال‌سازی کمپین
+- تأیید پیشنهادهای مالی
+- تغییر قیمت
+- تصمیم‌های غیرقابل بازگشت
+
+---
+
+# PART 11 — ANALYTICS AND KPI LOGIC
+
+## 11.1. North Star Metric
+
+Qualified Inbound Calls
+
+تعداد تماس‌های ورودی که توسط انسان یا معیارهای تأییدشده سیستم به‌عنوان فرصت واقعی فروش شناخته شده‌اند.
+
+## 11.2. KPI Definitions
+
+### Discovery
+- Companies Found
+- Contacts Found
+- Unique Companies
+- Duplicate Rate
+
+### Qualification
+- Qualified Prospects
+- Disqualified Prospects
+- Qualification Rate
+
+Qualification Rate =
+Qualified Prospects / Reviewed Prospects × 100
+
+### Communication
+- Contacts Entered
+- Messages Sent
+- Delivery Rate
+- Reply Rate
+- Positive Reply Rate
+
+### Inbound
+- Total Incoming Calls
+- Answered Calls
+- Missed Calls
+- Qualified Inbound Calls
+- Unknown Attribution Calls
+
+Qualified Call Rate =
+Qualified Inbound Calls / Total Incoming Calls × 100
+
+### Sales
+- Meetings
+- Demos
+- Quotes
+- Won Opportunities
+- Lost Opportunities
+- Revenue
+
+Call-to-Sale Conversion =
+Won Opportunities / Qualified Inbound Calls × 100
+
+### Cost
+- Discovery Cost
+- AI Cost
+- Communication Cost
+- Total Campaign Cost
+- Cost Per Qualified Call
+- Customer Acquisition Cost
+
+Cost Per Qualified Call =
+Total Campaign Cost / Qualified Inbound Calls
+
+اگر تعداد تماس واجد شرایط صفر باشد، شاخص هزینه هر تماس به‌صورت N/A نمایش داده شود، نه صفر.
+
+## 11.3. Attribution
+
+سیستم باید بتواند مشخص کند هر تماس، دمو یا فروش از کدام کمپین آمده است.
+
+در نسخه اول:
+- First Touch Attribution
+- Last Touch Attribution
+- Call Number Attribution
+
+ثبت شوند.
+
+در گزارش اصلی، مدل Attribution انتخابی کاربر مشخص باشد.
+
+تماس‌هایی که منبع قطعی ندارند با وضعیت Unknown نمایش داده شوند.
+
+تمام اعداد Analytics باید از رویدادهای ثبت‌شده در سیستم محاسبه شوند.
+
+---
+
+# PART 12 — APPROVAL CENTER AND TASK MANAGEMENT
+
+## 12.1. Approval Center
+
+یک صفحه مرکزی برای اقدامات نیازمند تأیید.
+
+انواع درخواست:
+- Campaign Approval
+- Audience Approval
+- Message Approval
+- Agent Decision
+- Budget Limit Approval
+- Product Information Review
+
+هر درخواست شامل:
+- نوع درخواست
+- درخواست‌کننده
+- کمپین
+- محصول
+- مخاطب مرتبط
+- توضیحات
+- ورودی و خروجی پیشنهادی Agent
+- زمان درخواست
+
+اقدامات:
+- Approve
+- Reject
+- Edit & Approve
+- Request Changes
+
+## 12.2. Tasks
+
+وظایف انسانی باید در یک صفحه متمرکز باشند.
+
+مثال:
+- تماس با مشتری
+- ارائه دمو
+- ارسال کاتالوگ
+- ارسال پیشنهاد قیمت
+- پیگیری مذاکره
+- بررسی مخاطب
+- رسیدگی به تماس ازدست‌رفته
+
+Task دارای:
+- Title
+- Related Company
+- Related Contact
+- Related Campaign
+- Due Date
+- Priority
+- Status
+- Assigned User
+
+باشد.
+
+---
+
+# PART 13 — UX AND INFORMATION ARCHITECTURE
+
+## 13.1. Global Layout
+
+طراحی بر اساس Dark SaaS Dashboard.
+
+ساختار:
+
+- Sidebar در سمت راست برای رابط فارسی.
+- Topbar برای جستجو، اعلان‌ها، پروفایل کاربر و وضعیت سرویس‌ها.
+- Main Content در مرکز.
+- Contextual Drawer برای جزئیات سریع.
+- قابلیت جابه‌جایی بین صفحات بدون از دست رفتن وضعیت کاری.
+
+در دسکتاپ Sidebar به‌صورت ثابت باشد و در اندازه‌های کوچک‌تر جمع شود.
+
+## 13.2. Dashboard
+
+صفحه اصلی باید پاسخ این سؤال را بدهد:
+
+«الان سیستم چه می‌کند و چه نتیجه‌ای برای فروش ایجاد کرده است؟»
+
+ترتیب محتوای پیشنهادی:
+
+1. KPI Overview
+2. Incoming Calls Live Widget
+3. Active Campaign Performance
+4. Funnel Conversion
+5. Recent Sales Activities
+6. Pending Approvals
+7. Agent Activity
+8. Integration Health
+
+کاربر باید بتواند محدوده زمانی و کمپین یا محصول مورد نظر را فیلتر کند.
+
+## 13.3. Products
+
+صفحه محصولات دارای:
+- جستجو
+- فیلتر دسته‌بندی
+- وضعیت آمادگی
+- نمای Grid و Table
+- دکمه ایجاد محصول
+
+Product Detail دارای تب‌های:
+- Overview
+- Features & Benefits
+- Commercial Info
+- Target Markets
+- Knowledge Base
+- Assets
+- Related Campaigns
+- Activity
+
+از داخل صفحه محصول، کاربر بتواند مستقیماً یک کمپین جدید ایجاد کند.
+
+## 13.4. Campaigns
+
+نمایش کمپین‌ها در دو حالت:
+- Grid
+- Table
+
+هر کارت کمپین باید محصول، وضعیت، بازار، تعداد مخاطبان، KPI اصلی و عملکرد تماس را نمایش دهد.
+
+Campaign Detail دارای تب‌های:
+
+1. Overview
+2. Audience
+3. Workflow
+4. Content & Offers
+5. Enrollments
+6. Analytics
+7. Activity
+8. Settings
+
+از داخل Campaign Detail دسترسی به تمام اطلاعات مربوط به کمپین ممکن باشد.
+
+## 13.5. Workflow Builder
+
+صفحه Workflow دارای سه قسمت:
+
+Left Panel:
+انواع Node و ابزارهای قابل افزودن.
+
+Center:
+Canvas برای طراحی گراف مراحل.
+
+Right Panel:
+تنظیمات Node انتخاب‌شده.
+
+Top Toolbar:
+- Save
+- Undo
+- Redo
+- Validate
+- Test Run
+- Activate
+- Pause
+
+در حالت اجرای آزمایشی، Canvas باید بتواند حرکت یک مخاطب نمونه بین Nodeها را به‌صورت بصری نشان دهد.
+
+## 13.6. Prospects
+
+نمایش لیستی از Companies و Contacts.
+
+فیلترهای اصلی:
+- Industry
+- Country
+- City
+- Fit Score
+- Product Match
+- Campaign
+- Qualification
+- Contact Availability
+- Last Activity
+
+در صفحه جزئیات شرکت، کاربر بتواند به‌راحتی بین:
+- Company Profile
+- Contacts
+- Product Matches
+- Campaign History
+- Conversations
+- Calls
+- Activities
+
+جابجا شود.
+
+## 13.7. Sales Pipeline
+
+نمایش Kanban قابل جابه‌جایی.
+
+هر کارت نماینده یک Opportunity مستقل است.
+
+اطلاعات کارت:
+- نام شرکت
+- مخاطب
+- محصول
+- ارزش فرصت
+- منبع کمپین
+- مسئول پیگیری
+- اقدام بعدی
+
+با جابه‌جایی کارت، وضعیت Opportunity تغییر کند و این تغییر در Activity Log ثبت شود.
+
+## 13.8. Calls
+
+این صفحه مرکز مدیریت تلفن است.
+
+بخش‌ها:
+- Live Calls
+- Call History
+- Missed Calls
+- Qualified Calls
+- Call Analytics
+
+امکان فیلتر بر اساس محصول، کمپین، تاریخ و نتیجه تماس وجود داشته باشد.
+
+## 13.9. Agents
+
+نمایش وضعیت فعالیت Agentها:
+
+- Idle
+- Running
+- Waiting for Approval
+- Completed
+- Failed
+
+با کلیک روی هر Agent، صفحه جزئیات باز شود و وظایف، اجراها، خطاها و گزارش آن نمایش داده شوند.
+
+## 13.10. Approval Center
+
+فهرست درخواست‌های منتظر تأیید همراه با امکان بررسی و تصمیم‌گیری.
+
+در داشبورد، تعداد درخواست‌های باز همیشه قابل مشاهده باشد.
+
+---
+
+# PART 14 — GLOBAL STATE AND INTERACTION LOGIC
+
+## 14.1. Shared Application State
+
+تمام صفحات باید از یک مجموعه Mock Data مشترک استفاده کنند.
+
+تغییر اطلاعات در یک صفحه باید در تمام صفحات مرتبط منعکس شود.
+
+مثال:
+
+اگر کاربر در صفحه Prospects یک شرکت جدید ایجاد کند:
+- شرکت در جدول Prospects ظاهر شود.
+- امکان اتصال آن به Product Match وجود داشته باشد.
+- امکان اضافه کردن آن به Campaign Enrollment وجود داشته باشد.
+- در صورت ایجاد Opportunity، در Sales Pipeline نمایش داده شود.
+
+ایجاد داده‌های جداگانه و غیرمرتبط برای هر صفحه ممنوع است.
+
+## 14.2. Persistent Mock State
+
+برای Prototype، از Local Storage یا یک روش مشابه سمت مرورگر برای حفظ داده‌های دمو استفاده شود.
+
+بعد از Refresh:
+- محصولات ایجادشده باقی بمانند.
+- کمپین‌های ایجادشده باقی بمانند.
+- تغییرات Funnel حفظ شوند.
+- وضعیت Opportunities حفظ شود.
+- رویدادهای نمونه حفظ شوند.
+
+یک گزینه Reset Demo Data نیز وجود داشته باشد.
+
+## 14.3. Simulated Actions
+
+هیچ اتصال واقعی به سرویس‌های بیرونی لازم نیست.
+
+اما اقدامات باید رفتار منطقی و قابل مشاهده داشته باشند.
+
+مثلاً:
+
+Create Campaign:
+کمپین به دیتابیس Mock اضافه شود و در فهرست کمپین‌ها دیده شود.
+
+Run Discovery:
+چند شرکت نمونه به مخزن مرکزی اضافه شوند.
+
+Run Research:
+اطلاعات تحقیقاتی نمونه به پروفایل شرکت اضافه شود.
+
+Run Qualification:
+Fit Score و دلایل آن ساخته شوند.
+
+Approve:
+وضعیت درخواست تأیید تغییر کند و Workflow ادامه یابد.
+
+Activate Campaign:
+وضعیت کمپین به Active تغییر کند.
+
+Receive Incoming Call:
+یک تماس نمونه به Call History اضافه شود، Live Call Card نمایش داده شود و تماس به کمپین مربوطه منتسب شود.
+
+Create Opportunity:
+یک Opportunity در Sales Pipeline ظاهر شود.
+
+Mark as Won:
+وضعیت فروش تغییر کند و درآمد در Analytics به‌روزرسانی شود.
+
+---
+
+# PART 15 — PROTOTYPE DEMONSTRATION SCENARIOS
+
+Prototype باید چند سناریوی کامل و مرتبط داشته باشد تا منطق واقعی سیستم قابل مشاهده باشد.
+
+## Scenario A: Software Sales
+
+Product:
+نرم‌افزار پشتیبانی مشتری.
+
+Campaign:
+فروش به فروشگاه‌های اینترنتی.
+
+Audience:
+فروشگاه‌های اینترنتی دارای وب‌سایت، حجم بالای سفارش و تیم پاسخگویی.
+
+Workflow:
+1. Discovery
+2. Research
+3. Qualification
+4. Human Approval
+5. Personalized Offer
+6. Communication
+7. Reply Handling
+8. Sales Handoff
+
+نمونه شرکت:
+یک فروشگاه اینترنتی با چند کانال ارتباطی.
+
+Research Result:
+فروشگاه فعال است، فرم پشتیبانی دارد و در شبکه‌های اجتماعی فعالیت می‌کند.
+
+Qualification Score:
+86/100
+
+Reason:
+تناسب بالا با نیازهای نرم‌افزار پشتیبانی.
+
+Offer:
+دموی اختصاصی و بررسی فرایند فعلی پشتیبانی.
+
+Outcome:
+مخاطب از طریق شماره کمپین تماس ورودی برقرار می‌کند.
+
+تماس در داشبورد نمایش داده می‌شود و پس از تأیید علاقه‌مندی، Opportunity ساخته می‌شود.
+
+## Scenario B: Handmade Jewelry Wholesale
+
+Product:
+زیورآلات مینای خانه‌بندی.
+
+Campaign:
+فروش عمده به گالری‌ها و بوتیک‌های زیورآلات.
+
+Audience:
+- گالری‌های هنری
+- فروشگاه‌های زیورآلات
+- فروشندگان محصولات صنایع‌دستی
+- فروشگاه‌های هدیه و محصولات خاص
+
+Workflow:
+1. Discovery
+2. Business Research
+3. Product Fit Evaluation
+4. Decision Maker Identification
+5. Personalized Wholesale Offer
+6. Catalog / Sample Offer
+7. Interested Response
+8. Sales Handoff
+
+Research Result:
+فروشگاه محصولات دست‌ساز و هنری عرضه می‌کند.
+
+Qualification Score:
+91/100
+
+Offer:
+معرفی کالکشن عمده‌فروشی، تنوع طرح و رنگ و امکان سفارش آزمایشی.
+
+Outcome:
+تماس ورودی برای دریافت کاتالوگ و شرایط عمده‌فروشی.
+
+## Scenario C: Missed Incoming Call
+
+یک مشتری از شماره مربوط به کمپین تماس می‌گیرد اما تماس پاسخ داده نمی‌شود.
+
+سیستم:
+1. تماس را ثبت می‌کند.
+2. کمپین را شناسایی می‌کند.
+3. مخاطب را در دیتابیس جستجو می‌کند.
+4. یک Missed Call Event می‌سازد.
+5. Follow-up Task ایجاد می‌کند.
+6. اعلان به کاربر نمایش می‌دهد.
+
+---
+
+# PART 16 — QUALITY AND SAFETY RULES
+
+## 16.1. Data Reliability
+
+سیستم باید تفاوت میان اطلاعات تأییدشده، تخمینی و نامشخص را حفظ کند.
+
+هر شواهد تحقیقاتی شامل:
+- Source
+- Collected At
+- Evidence
+- Confidence
+- Verification Status
+
+باشد.
+
+Agent نباید اطلاعات تخمینی را به‌عنوان واقعیت قطعی نمایش دهد.
+
+## 16.2. Communication Safety
+
+سیستم باید از قوانین تماس و محدودیت‌های هر سرویس تبعیت کند.
+
+- مخاطبان انصراف‌داده‌شده نباید دوباره وارد ارسال تبلیغاتی شوند.
+- مجوز ارتباط در سطح کانال بررسی شود.
+- اطلاعات احراز هویت و Sessionها از دسترس Agentهای تولید محتوا خارج باشند.
+- محدودیت تعداد ارتباطات قابل تنظیم باشد.
+- تمام ارسال‌ها ثبت و قابل ردیابی باشند.
+
+## 16.3. Human Control
+
+کاربر همیشه امکان:
+- Pause Campaign
+- Stop Workflow
+- Disable Agent
+- Reject Recommendation
+- Edit Message
+- Suspend Channel
+
+را داشته باشد.
+
+---
+
+# PART 17 — DESIGN AND IMPLEMENTATION REQUIREMENTS
+
+## 17.1. Visual System
+
+Design Direction:
+Professional Dark SaaS.
+
+ویژگی‌ها:
+- Dark neutral background
+- Surface hierarchy
+- خوانایی بالا
+- رنگ تأکیدی محدود
+- کارت‌های اطلاعاتی منظم
+- نمودارهای ساده و خوانا
+- Status Indicators
+- جدول‌های حرفه‌ای
+- Canvas با طراحی مناسب Workflow
+
+رنگ‌ها برای وضعیت‌ها:
+- Green: Successful / Active
+- Yellow: Waiting / Review
+- Red: Failed / Critical
+- Blue: Informational / Processing
+- Gray: Inactive / Draft
+
+از رنگ‌های زیاد و جلوه‌های تزئینی غیرضروری استفاده نشود.
+
+## 17.2. Typography and RTL
+
+- تمام رابط اصلی فارسی و RTL باشد.
+- نام Agentها، APIها و اصطلاحات فنی می‌توانند انگلیسی باقی بمانند.
+- اعداد KPI خوانا باشند.
+- تلفن، ایمیل، URL و کدهای فنی باید در جهت LTR نمایش داده شوند.
+- در صورت نیاز، متن فارسی و انگلیسی در یک صفحه به‌درستی ترکیب شوند.
+
+## 17.3. Navigation Behavior
+
+صفحات باید از طریق Sidebar قابل دسترسی باشند.
+
+برای صفحات جزئیات:
+- Breadcrumb نمایش داده شود.
+- نام موجودیت مشخص باشد.
+- تب‌ها و عملیات مرتبط در دسترس باشند.
+
+## 17.4. Responsive Design
+
+اولویت اصلی Desktop است.
+
+اما Tablet و Mobile نیز باید ساختار قابل استفاده داشته باشند.
+
+Workflow Canvas در Mobile می‌تواند به حالت مشاهده و ویرایش ساده‌تر تبدیل شود.
+
+---
+
+# PART 18 — ACCEPTANCE CRITERIA
+
+Prototype زمانی موفق است که:
+
+1. کاربر بتواند محصول ایجاد و ویرایش کند.
+2. از داخل محصول بتواند کمپین ایجاد کند.
+3. Wizard ساخت کمپین مراحل مختلف داشته باشد.
+4. کاربر بتواند یک Audience تعریف کند.
+5. کاربر بتواند در Canvas چند Node بسازد و آن‌ها را متصل کند.
+6. برای هر Node تنظیمات اختصاصی وجود داشته باشد.
+7. Validation خطاهای Workflow را نشان دهد.
+8. اجرای آزمایشی Workflow قابل مشاهده باشد.
+9. شرکت‌ها و مخاطبان در دیتابیس مرکزی باشند.
+10. اطلاعات یک شرکت در چند کمپین قابل استفاده باشد.
+11. Product Match و دلیل تناسب در پروفایل شرکت نمایش داده شود.
+12. مخاطب بتواند در کمپین وارد Enrollment شود.
+13. مکالمات و فعالیت‌ها به Company و Campaign مرتبط باشند.
+14. تماس ورودی نمونه قابل شبیه‌سازی باشد.
+15. تماس به کمپین مربوطه منتسب شود.
+16. Missed Call باعث ایجاد Follow-up Task شود.
+17. فرصت فروش قابل ایجاد و مدیریت باشد.
+18. تغییر نتیجه فروش در Dashboard منعکس شود.
+19. KPIها از Mock Events محاسبه شوند.
+20. تمام عملیات اصلی بین صفحات از یک Shared State استفاده کنند.
+21. تغییرات داده‌ها پس از Refresh باقی بمانند.
+22. هیچ دکمه اصلی صرفاً تزئینی نباشد.
+23. صفحات Empty State، Loading State و Error State داشته باشند.
+24. کاربر بتواند داده‌های دمو را Reset کند.
+
+---
+
+# FINAL IMPLEMENTATION DIRECTIVE
+
+این پروژه را صرفاً به‌عنوان یک Dashboard تصویری نساز.
+
+هدف ساخت یک Interactive SaaS Prototype است که منطق واقعی یک Sales Intelligence Platform را شبیه‌سازی کند.
+
+ابتدا Data Model و Shared State را ایجاد کن، سپس صفحات و تعاملات را روی آن بساز.
+
+اولویت پیاده‌سازی:
+
+1. Global Layout and Navigation
+2. Shared Data Model
+3. Products
+4. Campaign Builder Wizard
+5. Visual Workflow Canvas
+6. Prospects and Product Matching
+7. Campaign Enrollments
+8. Communications
+9. Incoming Call Simulation
+10. Sales Pipeline
+11. Analytics
+12. Agent Activity
+13. Approval Center
+14. Settings
+
+تمام اطلاعات نمونه باید بین صفحات مرتبط باشند.
+
+سناریوهای فروش نرم‌افزار پشتیبانی و عمده‌فروشی زیورآلات مینای خانه‌بندی را برای Demo Seed Data استفاده کن.
+
+از داده‌های ساختگی اما واقع‌گرایانه استفاده کن.
+
+هیچ عملیات واقعی ارسال پیام، استخراج اطلاعات یا تماس تلفنی انجام نده.
+
+ساختار کد باید ماژولار، قابل توسعه و آماده اتصال به Backend واقعی در آینده باشد.
+
+در نهایت باید بتوانم یک کمپین ایجاد کنم، مراحل آن را با Canvas بسازم، مخاطبان را وارد آن کنم، اجرای آزمایشی Agentها را ببینم، تماس ورودی نمونه دریافت کنم، فرصت فروش بسازم و نتیجه را در داشبورد مشاهده کنم.
+
+این مسیر کامل باید در Prototype قابل اجرا و نمایش باشد.
