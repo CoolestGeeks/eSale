@@ -15,12 +15,14 @@ import {
 } from '../ui/Primitives';
 
 export function InboxView() {
-  const { state, sendMessage, simulateInboundReply, navigate } = useSalesEngine();
+  const { state, appMode, sendMessage, simulateInboundReply, navigate } = useSalesEngine();
   const [selectedId, setSelectedId] = useState(state.conversations[0]?.id ?? '');
   const [draft, setDraft] = useState('');
 
   const selected = state.conversations.find((c) => c.id === selectedId) ?? state.conversations[0];
-  const company = state.companies.find((co) => co.id === selected?.companyId);
+  const company = selected?.companyId
+    ? state.companies.find((co) => co.id === selected.companyId)
+    : undefined;
   const contact = state.contacts.find((ct) => ct.id === selected?.contactId);
   const campaign = state.campaigns.find((c) => c.id === selected?.campaignId);
 
@@ -40,7 +42,7 @@ export function InboxView() {
           {/* Conversations list */}
           <aside className="lg:col-span-4 border-b lg:border-b-0 lg:border-l border-[#1f2a38] divide-y divide-[#1f2a38] overflow-y-auto max-h-[600px]">
             {state.conversations.map((cv) => {
-              const co = state.companies.find((c) => c.id === cv.companyId);
+              const co = cv.companyId ? state.companies.find((c) => c.id === cv.companyId) : undefined;
               const ct = state.contacts.find((c) => c.id === cv.contactId);
               const last = cv.messages[cv.messages.length - 1];
               const active = cv.id === selected?.id;
@@ -55,7 +57,7 @@ export function InboxView() {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-slate-100 truncate">
-                      {co?.name ?? 'شرکت'}
+                      {co?.name ?? ct?.name ?? 'مخاطب'}
                     </span>
                     <span className="text-[11px] text-slate-500">{labelForChannel(cv.channel)}</span>
                   </div>
@@ -100,10 +102,11 @@ export function InboxView() {
                       onClick={() => company && navigate({ page: 'prospects', selectedCompanyId: company.id })}
                       className="text-sm font-semibold text-slate-100 hover:text-blue-400 cursor-pointer"
                     >
-                      {company?.name}
+                      {company?.name ?? contact?.name ?? 'مخاطب'}
                     </button>
                     <div className="text-[11px] text-slate-400 mt-0.5">
-                      {contact?.name} · {campaign?.name}
+                      {company ? `${contact?.name ?? ''} · ` : 'B2C فردی · '}
+                      {campaign?.name}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -117,6 +120,7 @@ export function InboxView() {
                       <Button
                         key={sim.intent}
                         size="sm"
+                        disabled={appMode !== 'demo'}
                         variant={sim.intent === 'opt_out' ? 'danger' : 'ghost'}
                         onClick={() => simulateInboundReply(selected.id, sim.intent, sim.text)}
                       >

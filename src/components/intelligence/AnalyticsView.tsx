@@ -14,7 +14,8 @@ import {
   revenueByProduct,
 } from '../../domain/logic';
 import {
-  formatCurrency,
+  formatMoney,
+  formatMoneyByCurrency,
   formatNumber,
   formatPercent,
 } from '../../domain/formatters';
@@ -82,8 +83,8 @@ export function AnalyticsView() {
         />
         <MetricCard
           label="هزینه هر تماس واجد شرایط"
-          value={kpis.costPerQualifiedCall === null ? 'N/A' : formatCurrency(kpis.costPerQualifiedCall)}
-          hint={`هزینه کل: ${formatCurrency(kpis.totalCampaignCost)}`}
+          value={kpis.costPerQualifiedCall === null ? 'N/A' : formatMoney(kpis.costPerQualifiedCall)}
+          hint={`هزینه کل: ${kpis.totalCampaignCost ? formatMoney(kpis.totalCampaignCost) : formatMoneyByCurrency(kpis.totalCampaignCostByCurrency.byCurrency)}`}
         />
         <MetricCard
           label="نرخ تبدیل تماس به فروش"
@@ -118,7 +119,14 @@ export function AnalyticsView() {
                   tickFormatter={(v: number) => `${Math.round(v / 1_000_000)}M`}
                 />
                 <Tooltip
-                  formatter={(v: unknown) => formatCurrency(Number(v))}
+                  formatter={(v: unknown, name: unknown, item: { payload?: { revenueByCurrency?: { singleCurrencyTotal: { currency: string } | null }; costByCurrency?: { singleCurrencyTotal: { currency: string } | null } } }) => {
+                    const row = item?.payload;
+                    const currency =
+                      name === 'هزینه کمپین'
+                        ? row?.costByCurrency?.singleCurrencyTotal?.currency
+                        : row?.revenueByCurrency?.singleCurrencyTotal?.currency;
+                    return formatMoney({ amount: Number(v), currency: currency ?? 'IRR' });
+                  }}
                   contentStyle={{
                     backgroundColor: '#121821',
                     borderColor: '#2b394b',
@@ -153,7 +161,9 @@ export function AnalyticsView() {
                   tickFormatter={(v: number) => `${Math.round(v / 1_000_000)}M`}
                 />
                 <Tooltip
-                  formatter={(v: unknown) => formatCurrency(Number(v))}
+                  formatter={(v: unknown, _name: unknown, item: { payload?: { currency?: string } }) =>
+                    formatMoney({ amount: Number(v), currency: item?.payload?.currency ?? 'IRR' })
+                  }
                   contentStyle={{
                     backgroundColor: '#121821',
                     borderColor: '#2b394b',
@@ -189,11 +199,19 @@ export function AnalyticsView() {
                   <td className="py-3 px-4 font-medium text-slate-100">{row.name}</td>
                   <td className="py-3 px-4 tabular-nums">{formatNumber(row.calls)}</td>
                   <td className="py-3 px-4 tabular-nums text-emerald-400">{formatNumber(row.qualifiedCalls)}</td>
-                  <td className="py-3 px-4 tabular-nums text-slate-300">{formatCurrency(row.cost)}</td>
-                  <td className="py-3 px-4 tabular-nums text-slate-200">
-                    {row.costPerQualifiedCall === null ? 'N/A' : formatCurrency(row.costPerQualifiedCall)}
+                  <td className="py-3 px-4 tabular-nums text-slate-300">
+                    {row.costByCurrency.singleCurrencyTotal
+                      ? formatMoney(row.costByCurrency.singleCurrencyTotal)
+                      : formatMoneyByCurrency(row.costByCurrency.byCurrency)}
                   </td>
-                  <td className="py-3 px-4 tabular-nums font-semibold text-slate-100">{formatCurrency(row.revenue)}</td>
+                  <td className="py-3 px-4 tabular-nums text-slate-200">
+                    {row.costPerQualifiedCall === null ? 'N/A' : formatMoney(row.costPerQualifiedCall)}
+                  </td>
+                  <td className="py-3 px-4 tabular-nums font-semibold text-slate-100">
+                    {row.revenueByCurrency.singleCurrencyTotal
+                      ? formatMoney(row.revenueByCurrency.singleCurrencyTotal)
+                      : formatMoneyByCurrency(row.revenueByCurrency.byCurrency)}
+                  </td>
                 </tr>
               ))}
             </tbody>

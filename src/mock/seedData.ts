@@ -1,7 +1,15 @@
 import type { SalesEngineState } from '../domain/models';
 import { createDefaultNodeConfig } from '../domain/logic';
+import {
+  BU_JEYHANI_ART_ID,
+  DEFAULT_WORKSPACE_ID,
+  migrateV1ToV2,
+  SCHEMA_VERSION,
+  SCHEMA_VERSION_V1,
+  type V1LikeState,
+} from '../domain/migration';
 
-export const SCHEMA_VERSION = 1;
+export { SCHEMA_VERSION };
 
 function daysAgo(days: number, hoursOffset = 0): string {
   const d = new Date();
@@ -14,9 +22,13 @@ function dateOnlyDaysAgo(days: number): string {
   return daysAgo(days).slice(0, 10);
 }
 
-export function createSeedState(): SalesEngineState {
+/**
+ * Legacy schema v1 fixture kept strictly for migration tests and zero-loss
+ * deterministic generation of the v2 demo state.
+ */
+export function createLegacyV1SeedState(): V1LikeState {
   return {
-    schemaVersion: SCHEMA_VERSION,
+    schemaVersion: SCHEMA_VERSION_V1,
     products: [
       {
         id: 'prod-rasana',
@@ -1057,7 +1069,13 @@ export function createSeedState(): SalesEngineState {
             position: { x: 695, y: 40 },
             config: {
               ...createDefaultNodeConfig('qualification'),
-              conditions: { expression: 'prospect.fit_score >= 72', threshold: 72 },
+              conditions: {
+                logic: {
+                  combinator: 'all',
+                  rules: [{ id: 'rule-qual-72', field: 'prospect.fit_score', operator: 'gte', value: 72 }],
+                },
+                threshold: 72,
+              },
             },
           },
           {
@@ -1083,7 +1101,17 @@ export function createSeedState(): SalesEngineState {
               },
               tools: { allowedTools: ['product_kb'], agentId: 'ag-offer' },
               outputs: {
-                expectedSchema: '{ "offer_title": "string", "hook": "string", "cta": "string" }',
+                expectedSchema: {
+                  type: 'object',
+                  title: 'OfferStrategyOutput',
+                  properties: {
+                    offer_title: { type: 'string', description: 'عنوان پیشنهاد' },
+                    hook: { type: 'string', description: 'پیام افتتاحیه مرتبط با شواهد' },
+                    cta: { type: 'string', description: 'دعوت به اقدام' },
+                  },
+                  required: ['offer_title', 'hook', 'cta'],
+                  additionalProperties: false,
+                },
               },
             },
           },
@@ -1120,7 +1148,13 @@ export function createSeedState(): SalesEngineState {
             config: {
               ...createDefaultNodeConfig('condition'),
               conditions: {
-                expression: 'inbound_call == true || reply_intent == "interested"',
+                logic: {
+                  combinator: 'any',
+                  rules: [
+                    { id: 'rule-inbound-call', field: 'prospect.inbound_call', operator: 'eq', value: true },
+                    { id: 'rule-intent-int', field: 'reply.intent', operator: 'eq', value: 'interested' },
+                  ],
+                },
                 trueLabel: 'علاقه‌مند / تماس',
                 falseLabel: 'عدم پاسخ',
               },
@@ -2050,3 +2084,62 @@ export function createSeedState(): SalesEngineState {
     },
   };
 }
+
+/**
+ * Generates the canonical schema v2 demo state from the legacy v1 fixture,
+ * adding a second TrackingNumber for `camp-jeyhani-art` (demonstrating 1..N DID
+ * support per campaign) and an archived v1 snapshot on `wf-support-ir` so the
+ * immutable workflow version history is visible immediately.
+ */
+export function createSeedState(): SalesEngineState {
+  const migrated = migrateV1ToV2(createLegacyV1SeedState());
+
+  // Add secondary Tehran tracking number for Jeyhani Art campaign (multi-DID per campaign)
+  const jeyhaniSecondaryId = 'tn-camp-jeyhani-art-tehran';
+  const jeyhaniSecondary = {
+    id: jeyhaniSecondaryId,
+    workspaceId: DEFAULT_WORKSPACE_ID,
+    businessUnitId: BU_JEYHANI_ART_ID,
+    number: '021-91092245',
+    normalizedNumber: '02191092245',
+    label: 'خط تهران کمپین گالری‌های جیهانی آرت',
+    provider: 'voip_simulated',
+    campaignIds: ['camp-jeyhani-art'],
+    status: 'active' as const,
+    createdAt: daysAgo(15),
+  };
+
+  migrated.trackingNumbers = [...migrated.trackingNumbers, jeyhaniSecondary];
+  migrated.campaigns = migrated.campaigns.map((camp) =>
+    camp.id === 'camp-jeyhani-art'
+      ? { ...camp, trackingNumberIds: [...camp.trackingNumberIds, jeyhaniSecondaryId] }
+      : camp
+  );
+
+  // Add an immutable archived v1 snapshot for wf-support-ir if published version > 1
+  const supportDef = migrated.workflowDefinitions.find((d) => d.id === 'wf-support-ir');
+  const supportPublished = supportDef?.publishedVersionId
+    ? migrated.workflowVersions.find((v) => v.id === supportDef.publishedVersionId)
+    : undefined;
+
+  if (supportPublished && supportPublished.versionNumber > 1) {
+    const v1ArchiveId = 'wfv-wf-support-ir-v1-archive';
+    if (!migrated.workflowVersions.some((v) => v.id === v1ArchiveId)) {
+      migrated.workflowVersions = [
+        ...migrated.workflowVersions,
+        {
+          ...structuredClone(supportPublished),
+          id: v1ArchiveId,
+          versionNumber: 1,
+          status: 'archived',
+          createdAt: daysAgo(28),
+          publishedAt: daysAgo(27),
+          changeSummary: 'نسخه اولیه منتشرشده پیش از افزودن گره تأیید انسانی',
+        },
+      ];
+    }
+  }
+
+  return migrated;
+}
+

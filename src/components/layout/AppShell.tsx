@@ -104,6 +104,8 @@ const NAV_GROUPS: NavGroup[] = [
 export function AppShell({ children }: { children: React.ReactNode }) {
   const {
     state,
+    appMode,
+    localPrefs,
     nav,
     navigate,
     globalSearch,
@@ -136,8 +138,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const companies = state.companies
       .filter((co) => co.name.toLowerCase().includes(q) || co.domain.includes(q))
       .slice(0, 4);
-    return { products, campaigns, companies };
-  }, [globalSearch, state.products, state.campaigns, state.companies]);
+    const individuals = state.contacts
+      .filter(
+        (ct) =>
+          ct.companyId === null &&
+          (ct.name.toLowerCase().includes(q) || ct.phone.includes(q) || ct.email.toLowerCase().includes(q))
+      )
+      .slice(0, 3);
+    return { products, campaigns, companies, individuals };
+  }, [globalSearch, state.products, state.campaigns, state.companies, state.contacts]);
 
   const badgeCount = (badge?: NavGroup['items'][number]['badge']): number => {
     if (badge === 'approvals') return pendingApprovalsCount;
@@ -257,8 +266,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div className="p-3 border-t border-[#1f2a38] space-y-2 shrink-0">
           <button
             type="button"
+            disabled={appMode !== 'demo'}
             onClick={() => setResetConfirmOpen(true)}
-            className="w-full flex items-center gap-2 px-2.5 py-2 text-xs text-slate-400 hover:text-slate-100 hover:bg-[#18202c] rounded-md transition-colors cursor-pointer"
+            className="w-full flex items-center gap-2 px-2.5 py-2 text-xs text-slate-400 hover:text-slate-100 hover:bg-[#18202c] rounded-md transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <RotateCcw className="w-3.5 h-3.5 shrink-0" />
             <span>بازنشانی داده‌های دمو</span>
@@ -315,7 +325,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <div className="absolute top-full right-0 left-0 mt-1.5 bg-[#121821] border border-[#2b394b] rounded-lg p-2 z-50 space-y-2">
                   {searchResults.products.length === 0 &&
                     searchResults.campaigns.length === 0 &&
-                    searchResults.companies.length === 0 && (
+                    searchResults.companies.length === 0 &&
+                    searchResults.individuals.length === 0 && (
                       <p className="text-xs text-slate-500 p-2">نتیجه‌ای یافت نشد.</p>
                     )}
                   {searchResults.companies.length > 0 && (
@@ -333,6 +344,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         >
                           <span className="truncate">{co.name}</span>
                           <span className="text-slate-500 ltr text-[11px]">{co.domain}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {searchResults.individuals.length > 0 && (
+                    <div>
+                      <div className="text-[11px] text-slate-500 px-2 pb-1">افراد مستقل (B2C)</div>
+                      {searchResults.individuals.map((ct) => (
+                        <button
+                          key={ct.id}
+                          type="button"
+                          onClick={() => {
+                            navigate({ page: 'prospects' });
+                            setGlobalSearch('');
+                          }}
+                          className="w-full text-right px-2 py-1.5 text-xs text-slate-200 hover:bg-[#18202c] rounded flex items-center justify-between cursor-pointer"
+                        >
+                          <span className="truncate">{ct.name}</span>
+                          <span className="text-slate-500 ltr font-mono text-[11px]">{ct.phone}</span>
                         </button>
                       ))}
                     </div>
@@ -379,27 +409,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Demo Call simulation buttons — wrapped so Button inline-flex never overrides hidden */}
-            <div className="hidden sm:inline-flex shrink-0">
-              <Button
-                size="sm"
-                variant="primary"
-                icon={<PhoneIncoming className="w-3.5 h-3.5" />}
-                onClick={() => simulateIncomingCall({ missed: false })}
-              >
-                شبیه‌سازی تماس ورودی
-              </Button>
-            </div>
-            <div className="hidden xl:inline-flex shrink-0">
-              <Button
-                size="sm"
-                variant="ghost"
-                icon={<PhoneMissed className="w-3.5 h-3.5 text-rose-400" />}
-                onClick={() => simulateIncomingCall({ missed: true })}
-              >
-                تماس ازدست‌رفته
-              </Button>
-            </div>
+            {appMode === 'demo' && (
+              <>
+                <div className="hidden sm:inline-flex shrink-0">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon={<PhoneIncoming className="w-3.5 h-3.5" />}
+                    onClick={() => simulateIncomingCall({ missed: false })}
+                  >
+                    شبیه‌سازی تماس ورودی
+                  </Button>
+                </div>
+                <div className="hidden xl:inline-flex shrink-0">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={<PhoneMissed className="w-3.5 h-3.5 text-rose-400" />}
+                    onClick={() => simulateIncomingCall({ missed: true })}
+                  >
+                    تماس ازدست‌رفته
+                  </Button>
+                </div>
+              </>
+            )}
 
             <button
               type="button"
@@ -467,7 +500,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </header>
 
         {/* Quiet demo data notice bar */}
-        {state.settings.demoBannerVisible && (
+        {localPrefs.demoBannerVisible && appMode === 'demo' && (
           <div className="px-4 lg:px-6 py-1.5 bg-[#0e131a] border-b border-[#1f2a38] flex items-center justify-between gap-4 text-[11px] text-slate-400">
             <span>
               حالت شبیه‌سازی (دمو) فعال است · تمام داده‌ها، شرکت‌ها، تماس‌های VoIP و پیام‌ها ساختگی هستند و در مرورگر ذخیره می‌شوند.
@@ -567,15 +600,23 @@ function LiveCallOverlay() {
   const call = state.calls.find((c) => c.id === liveCallId);
   if (!call) return null;
 
-  const company = state.companies.find((co) => co.id === call.companyId);
-  const contact = state.contacts.find((ct) => ct.id === call.contactId);
-  const campaign = state.campaigns.find((c) => c.id === call.campaignId);
-  const product = state.products.find((p) => p.id === call.productId);
+  const company = call.companyId ? state.companies.find((co) => co.id === call.companyId) : undefined;
+  const contact = call.contactId ? state.contacts.find((ct) => ct.id === call.contactId) : undefined;
+  const campaign = call.campaignId ? state.campaigns.find((c) => c.id === call.campaignId) : undefined;
+  const product = call.productId ? state.products.find((p) => p.id === call.productId) : undefined;
   const match = state.productMatches.find(
-    (m) => m.companyId === call.companyId && m.productId === call.productId
+    (m) =>
+      m.productId === call.productId &&
+      ((call.companyId && m.targetType === 'company' && m.companyId === call.companyId) ||
+        (!call.companyId && call.contactId && m.targetType === 'individual' && m.contactId === call.contactId))
   );
-  const lastConv = state.conversations.find((cv) => cv.companyId === call.companyId);
+  const lastConv = state.conversations.find((cv) =>
+    call.companyId
+      ? cv.targetType === 'company' && cv.companyId === call.companyId
+      : Boolean(call.contactId) && cv.targetType === 'individual' && cv.contactId === call.contactId
+  );
   const lastMsg = lastConv?.messages[lastConv.messages.length - 1];
+  const canCreateOpp = Boolean(call.companyId || call.contactId);
 
   return (
     <div
@@ -590,12 +631,12 @@ function LiveCallOverlay() {
             tone={call.status === 'ringing' ? 'info' : 'success'}
           />
           <h3 className="text-sm font-semibold text-slate-100 mt-1.5">
-            {company?.name ?? 'تماس‌گیرنده ناشناس'}
+            {company?.name ?? contact?.name ?? 'تماس‌گیرنده ناشناس'}
           </h3>
           <div className="flex items-center gap-2 text-xs text-slate-400 mt-0.5 flex-wrap">
-            {contact && <span>{contact.name}</span>}
-            {contact && <span aria-hidden="true">·</span>}
-            <span className="ltr font-mono text-slate-300">{call.callerNumber}</span>
+            {company && contact && <span>{contact.name}</span>}
+            {company && contact && <span aria-hidden="true">·</span>}
+            <span className="ltr font-mono text-slate-300">{call.sourceNumber}</span>
           </div>
         </div>
         <IconButton label="بستن کارت تماس" onClick={dismissLiveCall}>
@@ -709,7 +750,7 @@ function LiveCallOverlay() {
             />
             <span>تماس واجد شرایط (Qualified Inbound Call)</span>
           </label>
-          {company && (
+          {canCreateOpp && (
             <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
               <input
                 type="checkbox"
@@ -726,8 +767,8 @@ function LiveCallOverlay() {
               size="sm"
               className="flex-1"
               onClick={() => {
-                recordCallOutcome(call.id, outcome, isQualified, notes, Boolean(company && createOpp));
-                if (company && createOpp) {
+                recordCallOutcome(call.id, outcome, isQualified, notes, Boolean(canCreateOpp && createOpp));
+                if (canCreateOpp && createOpp) {
                   navigate({ page: 'pipeline' });
                 }
               }}

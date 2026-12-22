@@ -36,9 +36,12 @@ export function ProspectsView() {
   const {
     state,
     nav,
+    appMode,
     navigate,
     addCompany,
+    addIndividualContact,
     enrollCompanyInCampaign,
+    enrollIndividualInCampaign,
     addCompanyNote,
     toggleDoNotContact,
     simulateIncomingCall,
@@ -52,9 +55,15 @@ export function ProspectsView() {
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [addIndividualOpen, setAddIndividualOpen] = useState(false);
   const [detailTab, setDetailTab] = useState('profile');
   const [noteInput, setNoteInput] = useState('');
   const [enrollCampId, setEnrollCampId] = useState(state.campaigns[0]?.id ?? '');
+
+  const individualContacts = useMemo(
+    () => state.contacts.filter((ct) => ct.companyId === null),
+    [state.contacts]
+  );
 
   const industries = useMemo(
     () => Array.from(new Set(state.companies.map((c) => c.industry))),
@@ -137,6 +146,7 @@ export function ProspectsView() {
             <Button
               size="sm"
               variant="secondary"
+              disabled={appMode !== 'demo'}
               icon={<PhoneIncoming className="w-3.5 h-3.5 text-emerald-400" />}
               onClick={() => simulateIncomingCall({ companyId: selectedCompany.id })}
             >
@@ -145,17 +155,20 @@ export function ProspectsView() {
             <Button
               size="sm"
               variant="primary"
+              disabled={state.products.length === 0}
               onClick={() => {
                 const topMatch = [...matches].sort((a, b) => b.fitScore - a.fitScore)[0];
                 const prod = state.products.find((p) => p.id === topMatch?.productId) ?? state.products[0];
+                if (!prod) return;
                 createOpportunity({
                   title: `فرصت فروش — ${selectedCompany.name}`,
+                  targetType: 'company',
                   companyId: selectedCompany.id,
-                  contactId: contacts[0]?.id,
-                  productId: prod?.id ?? '',
-                  campaignId: enrollments[0]?.campaignId,
+                  contactId: contacts[0]?.id ?? null,
+                  productId: prod.id,
+                  campaignId: enrollments[0]?.campaignId ?? null,
                   stage: 'new_opportunity',
-                  value: prod?.unitPrice ?? 0,
+                  value: { ...prod.unitPrice },
                   probability: 25,
                   expectedCloseDate: new Date(Date.now() + 21 * 86400_000).toISOString().slice(0, 10),
                   assignedUser: state.settings.ownerName,
@@ -422,7 +435,7 @@ export function ProspectsView() {
                 {calls.map((c) => (
                   <li key={c.id} className="py-2.5 flex items-center justify-between gap-3">
                     <div>
-                      <div className="ltr font-mono text-slate-200 text-right">{c.callerNumber} → {c.dialedDid}</div>
+                      <div className="ltr font-mono text-slate-200 text-right">{c.sourceNumber} → {c.dialedDid}</div>
                       <div className="text-slate-500 mt-0.5">{c.notes}</div>
                     </div>
                     <StatusBadge
@@ -683,29 +696,171 @@ export function ProspectsView() {
         </div>
       )}
 
-      {/* B2C Individual prospects quiet section */}
-      {state.individuals.length > 0 && (
-        <Surface title="مشتریان فردی (B2C بدون وابستگی به شرکت)" subtitle="پشتیبانی از مدل B2B و B2C به‌صورت هم‌زمان">
+      {/* B2C Individual prospects quiet section (unified Contact model with companyId = null) */}
+      <Surface
+        title="مشتریان فردی (B2C بدون وابستگی به شرکت)"
+        subtitle="ذخیره‌شده در مدل یکپارچه Contact با companyId = null"
+        action={
+          <Button size="sm" variant="secondary" icon={<UserPlus className="w-3.5 h-3.5" />} onClick={() => setAddIndividualOpen(true)}>
+            افزودن مشتری فردی
+          </Button>
+        }
+      >
+        {individualContacts.length === 0 ? (
+          <p className="text-xs text-slate-500">هنوز مشتری فردی ثبت نشده است.</p>
+        ) : (
           <div className="divide-y divide-[#1f2a38] text-xs">
-            {state.individuals.map((ind) => (
-              <div key={ind.id} className="py-2.5 flex items-center justify-between gap-4">
-                <div>
-                  <span className="font-medium text-slate-200">{ind.name}</span>
-                  <span className="text-slate-500 mr-2">· {ind.city} · {ind.interest}</span>
+            {individualContacts.map((ind) => {
+              const enrCount = state.enrollments.filter(
+                (e) => e.targetType === 'individual' && e.contactId === ind.id
+              ).length;
+              return (
+                <div key={ind.id} className="py-2.5 flex flex-wrap items-center justify-between gap-4">
+                  <div className="space-y-0.5">
+                    <div>
+                      <span className="font-medium text-slate-200">{ind.name}</span>
+                      {(ind.city || ind.interest) && (
+                        <span className="text-slate-500 mr-2">
+                          · {[ind.city, ind.interest].filter(Boolean).join(' · ')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500 tabular-nums">
+                      {enrCount} کمپین · {ind.doNotContact ? 'منع تماس (DNC)' : 'مجاز به تماس'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="ltr font-mono text-slate-400">{ind.phone}</span>
+                    {state.campaigns[0] && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => enrollIndividualInCampaign(state.campaigns[0].id, ind.id)}
+                      >
+                        ورود به کمپین
+                      </Button>
+                    )}
+                  </div>
                 </div>
-                <span className="ltr font-mono text-slate-400">{ind.phone}</span>
-              </div>
-            ))}
+              );
+            })}
           </div>
-        </Surface>
-      )}
+        )}
+      </Surface>
 
       <AddCompanyModal
         open={addModalOpen}
         onClose={() => setAddModalOpen(false)}
         onAdd={(comp, contact, forceMerge) => addCompany(comp, contact, forceMerge)}
       />
+      <AddIndividualContactModal
+        open={addIndividualOpen}
+        onClose={() => setAddIndividualOpen(false)}
+        onAdd={(contact) => addIndividualContact(contact)}
+      />
     </div>
+  );
+}
+
+function AddIndividualContactModal({
+  open,
+  onClose,
+  onAdd,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onAdd: (contact: {
+    name: string;
+    role: string;
+    phone: string;
+    email: string;
+    city?: string;
+    interest?: string;
+    source?: string;
+    isDecisionMaker: boolean;
+    permissions: { sms: 'allowed'; whatsapp: 'allowed'; telegram: 'allowed'; email: 'allowed'; call: 'allowed' };
+    doNotContact: boolean;
+    preferredChannel: 'call' | 'whatsapp';
+    notes: string;
+  }) => { ok: true; contactId: string } | { ok: false; matchedContact: { name: string }; matchedBy: string[] };
+}) {
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
+  const [city, setCity] = useState('تهران');
+  const [interest, setInterest] = useState('');
+  const [error, setError] = useState('');
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (!name.trim() || !phone.trim()) {
+      setError('نام و شماره تماس الزامی است.');
+      return;
+    }
+    const res = onAdd({
+      name: name.trim(),
+      role: 'مشتری فردی (B2C)',
+      phone: phone.trim(),
+      email: email.trim(),
+      city: city.trim() || undefined,
+      interest: interest.trim() || undefined,
+      source: 'ثبت دستی',
+      isDecisionMaker: true,
+      permissions: {
+        sms: 'allowed',
+        whatsapp: 'allowed',
+        telegram: 'allowed',
+        email: 'allowed',
+        call: 'allowed',
+      },
+      doNotContact: false,
+      preferredChannel: 'whatsapp',
+      notes: '',
+    });
+    if (!res.ok) {
+      setError(`مخاطب «${res.matchedContact.name}» بر اساس ${res.matchedBy.join(', ')} قبلاً ثبت شده است.`);
+      return;
+    }
+    setName('');
+    setPhone('');
+    setEmail('');
+    setInterest('');
+    onClose();
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="افزودن مشتری فردی (B2C)"
+      subtitle="بدون نیاز به ایجاد شرکت ساختگی — companyId به‌صورت null ذخیره می‌شود."
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {error && <div className="text-xs text-rose-400 bg-rose-950/30 border border-rose-500/35 rounded p-2.5">{error}</div>}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          <FormField label="نام و نام خانوادگی" required>
+            <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} />
+          </FormField>
+          <FormField label="شماره تماس" required>
+            <input className={`${inputClass} ltr text-right font-mono`} value={phone} onChange={(e) => setPhone(e.target.value)} />
+          </FormField>
+          <FormField label="ایمیل (اختیاری)">
+            <input className={`${inputClass} ltr text-right`} value={email} onChange={(e) => setEmail(e.target.value)} />
+          </FormField>
+          <FormField label="شهر">
+            <input className={inputClass} value={city} onChange={(e) => setCity(e.target.value)} />
+          </FormField>
+        </div>
+        <FormField label="علاقه‌مندی / محصول مدنظر">
+          <input className={inputClass} value={interest} onChange={(e) => setInterest(e.target.value)} placeholder="مثال: خرید تابلو دست‌ساز" />
+        </FormField>
+        <div className="flex justify-end gap-2 pt-2 border-t border-[#1f2a38]">
+          <Button variant="ghost" onClick={onClose}>انصراف</Button>
+          <Button type="submit" variant="primary">ثبت مشتری فردی</Button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 

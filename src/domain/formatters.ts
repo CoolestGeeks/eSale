@@ -1,3 +1,6 @@
+import type { JsonSchemaObject, Money, WorkflowConditionGroup } from './models';
+import { DEFAULT_CURRENCY } from './money';
+
 const faNumber = new Intl.NumberFormat('fa-IR');
 
 export function formatNumber(value: number | null | undefined): string {
@@ -17,17 +20,66 @@ export function formatDecimal(value: number | null | undefined, digits = 1): str
   }).format(value);
 }
 
-export function formatCurrency(amount: number | null | undefined): string {
+const CURRENCY_LABELS: Record<string, string> = {
+  IRR: 'ریال (IRR)',
+  USD: 'USD',
+  EUR: 'EUR',
+  GBP: 'GBP',
+  AED: 'AED',
+  TRY: 'TRY',
+};
+
+export function labelForCurrency(code: string): string {
+  const upper = (code || DEFAULT_CURRENCY).toUpperCase();
+  return CURRENCY_LABELS[upper] ?? upper;
+}
+
+/**
+ * Formats a Money object using its exact ISO 4217 currency.
+ * Never performs currency conversion.
+ */
+export function formatMoney(money: Money | null | undefined): string {
+  if (!money || typeof money.amount !== 'number' || Number.isNaN(money.amount)) {
+    return 'N/A';
+  }
+  const code = (money.currency || DEFAULT_CURRENCY).toUpperCase();
+  const label = labelForCurrency(code);
+
+  if (code === 'IRR') {
+    if (Math.abs(money.amount) >= 1_000_000_000) {
+      return `${formatDecimal(money.amount / 1_000_000_000, 2)} میلیارد ${label}`;
+    }
+    if (Math.abs(money.amount) >= 1_000_000) {
+      return `${formatDecimal(money.amount / 1_000_000, money.amount % 1_000_000 === 0 ? 0 : 1)} میلیون ${label}`;
+    }
+    return `${faNumber.format(Math.round(money.amount))} ${label}`;
+  }
+
+  return `${new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(money.amount)} ${code}`;
+}
+
+/**
+ * Formats a per-currency totals map without summing across currencies.
+ */
+export function formatMoneyByCurrency(
+  byCurrency: Record<string, number>,
+  fallbackCurrency: string = DEFAULT_CURRENCY
+): string {
+  const entries = Object.entries(byCurrency);
+  if (entries.length === 0) {
+    return formatMoney({ amount: 0, currency: fallbackCurrency });
+  }
+  return entries.map(([currency, amount]) => formatMoney({ amount, currency })).join(' + ');
+}
+
+/**
+ * Legacy numeric formatter kept for chart tooltips/axis ticks where currency is explicit.
+ */
+export function formatCurrency(amount: number | null | undefined, currency: string = DEFAULT_CURRENCY): string {
   if (amount === null || amount === undefined || Number.isNaN(amount)) {
     return 'N/A';
   }
-  if (amount >= 1_000_000_000) {
-    return `${formatDecimal(amount / 1_000_000_000, 2)} میلیارد تومان`;
-  }
-  if (amount >= 1_000_000) {
-    return `${formatDecimal(amount / 1_000_000, amount % 1_000_000 === 0 ? 0 : 1)} میلیون تومان`;
-  }
-  return `${faNumber.format(Math.round(amount))} تومان`;
+  return formatMoney({ amount, currency });
 }
 
 export function formatDuration(seconds: number): string {
@@ -70,6 +122,24 @@ export function formatPercent(value: number | null): string {
     return 'N/A';
   }
   return `${formatDecimal(value, 1)}٪`;
+}
+
+export function formatConditionGroupSummary(logic: WorkflowConditionGroup): string {
+  if (!logic || !Array.isArray(logic.rules) || logic.rules.length === 0) {
+    return 'بدون شرط';
+  }
+  const joiner = logic.combinator === 'any' ? ' OR ' : ' AND ';
+  return logic.rules
+    .map((r) =>
+      r.operator === 'exists'
+        ? `${r.field} exists`
+        : `${r.field} ${r.operator} ${Array.isArray(r.value) ? JSON.stringify(r.value) : String(r.value ?? '')}`
+    )
+    .join(joiner);
+}
+
+export function formatJsonSchema(schema: JsonSchemaObject): string {
+  return JSON.stringify(schema, null, 2);
 }
 
 export function labelForProductType(type: string): string {
@@ -165,6 +235,10 @@ export function labelForCallOutcome(outcome?: string): string {
     lost: 'ناموفق',
   };
   return map[outcome] ?? outcome;
+}
+
+export function labelForCallDirection(direction?: string): string {
+  return direction === 'outbound' ? 'خروجی' : 'ورودی';
 }
 
 export function labelForReplyIntent(intent?: string): string {

@@ -1,3 +1,5 @@
+export type ApplicationMode = 'demo' | 'production';
+
 export type PageId =
   | 'dashboard'
   | 'products'
@@ -13,6 +15,75 @@ export type PageId =
   | 'approvals'
   | 'integrations'
   | 'settings';
+
+/* -------------------------------------------------------------------------- */
+/* Core Primitives: Money, Target Type, JSON Schema                            */
+/* -------------------------------------------------------------------------- */
+
+export interface Money {
+  amount: number;
+  /** Standard ISO 4217 currency code (e.g. 'IRR', 'USD', 'EUR'). */
+  currency: string;
+}
+
+export type TargetType = 'company' | 'individual';
+
+export type JsonSchemaType =
+  | 'string'
+  | 'number'
+  | 'integer'
+  | 'boolean'
+  | 'object'
+  | 'array'
+  | 'null';
+
+export interface JsonSchemaProperty {
+  type: JsonSchemaType;
+  description?: string;
+  enum?: (string | number | boolean)[];
+  items?: JsonSchemaProperty;
+  properties?: Record<string, JsonSchemaProperty>;
+  required?: string[];
+}
+
+export interface JsonSchemaObject {
+  type: 'object';
+  title?: string;
+  description?: string;
+  properties: Record<string, JsonSchemaProperty>;
+  required: string[];
+  additionalProperties?: boolean;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Workspace & Business Units                                                  */
+/* -------------------------------------------------------------------------- */
+
+export interface Workspace {
+  id: string;
+  name: string;
+  slug: string;
+  defaultCurrency: string;
+  status: 'active' | 'archived';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BusinessUnit {
+  id: string;
+  workspaceId: string;
+  name: string;
+  slug: string;
+  description: string;
+  defaultCurrency: string;
+  status: 'active' | 'archived';
+  createdAt: string;
+  updatedAt: string;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Products                                                                    */
+/* -------------------------------------------------------------------------- */
 
 export type ProductType = 'physical' | 'digital' | 'software' | 'service';
 export type ProductReadiness = 'draft' | 'needs_review' | 'ready' | 'archived';
@@ -40,6 +111,8 @@ export interface ProductObjection {
 
 export interface Product {
   id: string;
+  workspaceId: string;
+  businessUnitId: string;
   name: string;
   brand: string;
   category: string;
@@ -49,9 +122,9 @@ export interface Product {
   features: string[];
   benefits: string[];
   useCases: string[];
+  /** Display-only marketing price label; never used in numeric calculations. */
   priceRangeLabel: string;
-  unitPrice: number;
-  currency: 'تومان';
+  unitPrice: Money;
   paymentTerms: string;
   minOrder: string;
   allowedDiscounts: string;
@@ -70,6 +143,10 @@ export interface Product {
   createdAt: string;
   updatedAt: string;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Companies & Unified Contacts (B2B + B2C)                                    */
+/* -------------------------------------------------------------------------- */
 
 export type VerificationStatus = 'verified' | 'estimated' | 'unknown';
 
@@ -111,32 +188,29 @@ export interface ChannelPermission {
   call: 'allowed' | 'restricted' | 'opted_out';
 }
 
+/**
+ * Canonical person/contact entity for both B2B and B2C.
+ * - companyId !== null  -> contact belongs to a B2B Company
+ * - companyId === null  -> independent B2C individual prospect
+ */
 export interface Contact {
   id: string;
-  companyId: string; // empty string if individual B2C prospect
+  companyId: string | null;
   name: string;
   role: string;
   phone: string;
   email: string;
+  city?: string;
+  country?: string;
+  interest?: string;
+  source?: string;
   isDecisionMaker: boolean;
   permissions: ChannelPermission;
   doNotContact: boolean;
   preferredChannel: 'call' | 'whatsapp' | 'telegram' | 'email' | 'sms';
   notes: string;
   createdAt: string;
-}
-
-export interface IndividualProspect {
-  id: string;
-  name: string;
-  city: string;
-  country: string;
-  phone: string;
-  email: string;
-  interest: string;
-  source: string;
-  doNotContact: boolean;
-  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface ScoreBreakdown {
@@ -153,8 +227,9 @@ export type QualificationStatus = 'qualified' | 'review_required' | 'disqualifie
 export interface ProductMatch {
   id: string;
   productId: string;
-  companyId?: string;
-  individualId?: string;
+  targetType: TargetType;
+  companyId: string | null;
+  contactId: string | null;
   fitScore: number;
   breakdown: ScoreBreakdown;
   qualificationStatus: QualificationStatus;
@@ -182,6 +257,28 @@ export interface Audience {
   createdAt: string;
 }
 
+/* -------------------------------------------------------------------------- */
+/* Tracking Numbers (Telephony)                                                */
+/* -------------------------------------------------------------------------- */
+
+export interface TrackingNumber {
+  id: string;
+  workspaceId: string;
+  businessUnitId: string;
+  number: string; // display format (LTR), e.g. '021-91094410'
+  normalizedNumber: string; // normalized digits, e.g. '02191094410'
+  label: string;
+  provider: string;
+  /** Supports multiple numbers per campaign and shared/routed numbers across campaigns. */
+  campaignIds: string[];
+  status: 'active' | 'inactive';
+  createdAt: string;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Campaigns & Enrollments                                                     */
+/* -------------------------------------------------------------------------- */
+
 export type CampaignStatus = 'draft' | 'pending_approval' | 'active' | 'paused' | 'completed';
 
 export interface QualificationWeights {
@@ -197,20 +294,23 @@ export interface DiscoverySourceConfig {
   id: string;
   label: string;
   enabled: boolean;
-  costEstimate: number;
+  costEstimate: Money;
 }
 
 export interface Campaign {
   id: string;
+  workspaceId: string;
+  businessUnitId: string;
   name: string;
   productId: string;
-  audienceId?: string;
+  audienceId?: string | null;
   description: string;
   goal: string;
   type: 'inbound_calls' | 'demo_booking' | 'wholesale_outreach' | 'awareness';
   market: string;
   status: CampaignStatus;
-  dedicatedDid: string; // Inbound tracking phone number (LTR)
+  /** References TrackingNumber.id values (supports 1..N phone numbers per campaign). */
+  trackingNumberIds: string[];
   startDate: string;
   endDate: string;
   icp: {
@@ -228,7 +328,7 @@ export interface Campaign {
     keywords: string[];
     targetCount: number;
     schedule: string;
-    costCap: number;
+    costCap: Money;
   };
   qualificationWeights: QualificationWeights;
   minQualifiedScore: number;
@@ -247,15 +347,15 @@ export interface Campaign {
     targetQualifiedInboundCalls: number;
     targetMeetings: number;
     targetSales: number;
-    targetRevenue: number;
-    maxBudget: number;
+    targetRevenue: Money;
+    maxBudget: Money;
     maxContactsPerDay: number;
     maxAttempts: number;
   };
   costs: {
-    discovery: number;
-    ai: number;
-    communication: number;
+    discovery: Money;
+    ai: Money;
+    communication: Money;
   };
   workflowId: string;
   createdAt: string;
@@ -279,8 +379,10 @@ export type FunnelStage =
 export interface CampaignEnrollment {
   id: string;
   campaignId: string;
-  companyId: string;
-  contactId?: string;
+  targetType: TargetType;
+  companyId: string | null;
+  /** Optional primary contact for company enrollments; required for individual enrollments. */
+  contactId: string | null;
   funnelStage: FunnelStage;
   currentNodeId: string;
   status: 'active' | 'waiting_approval' | 'paused' | 'completed' | 'opted_out';
@@ -289,6 +391,10 @@ export interface CampaignEnrollment {
   attempts: number;
   enrolledAt: string;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Workflows: Definition / Immutable Versions / Structured Conditions          */
+/* -------------------------------------------------------------------------- */
 
 export type WorkflowNodeType =
   | 'start'
@@ -302,6 +408,29 @@ export type WorkflowNodeType =
   | 'condition'
   | 'sales_handoff'
   | 'end';
+
+export type ConditionOperator =
+  | 'eq'
+  | 'neq'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'contains'
+  | 'exists'
+  | 'in';
+
+export interface WorkflowConditionRule {
+  id: string;
+  field: string;
+  operator: ConditionOperator;
+  value?: string | number | boolean | (string | number)[];
+}
+
+export interface WorkflowConditionGroup {
+  combinator: 'all' | 'any';
+  rules: WorkflowConditionRule[];
+}
 
 export interface WorkflowNodeConfig {
   general: {
@@ -324,13 +453,13 @@ export interface WorkflowNodeConfig {
     sources?: string[];
   };
   conditions: {
-    expression: string;
+    logic: WorkflowConditionGroup;
     trueLabel?: string;
     falseLabel?: string;
     threshold?: number;
   };
   outputs: {
-    expectedSchema: string;
+    expectedSchema: JsonSchemaObject;
     saveToField?: string;
   };
   scheduling: {
@@ -363,15 +492,28 @@ export interface WorkflowEdgeModel {
   label?: string;
 }
 
-export interface Workflow {
+export interface WorkflowDefinition {
   id: string;
   campaignId: string;
   name: string;
-  version: number;
   status: 'draft' | 'active' | 'paused';
+  draftVersionId: string | null;
+  publishedVersionId: string | null;
+  updatedAt: string;
+}
+
+export type WorkflowVersionStatus = 'draft' | 'published' | 'archived';
+
+export interface WorkflowVersion {
+  id: string;
+  workflowId: string;
+  versionNumber: number;
   nodes: WorkflowNodeModel[];
   edges: WorkflowEdgeModel[];
-  updatedAt: string;
+  status: WorkflowVersionStatus;
+  createdAt: string;
+  publishedAt: string | null;
+  changeSummary?: string;
 }
 
 export type ExecutionStatus =
@@ -398,10 +540,12 @@ export interface NodeExecution {
 
 export interface WorkflowExecution {
   id: string;
-  workflowId: string;
+  workflowDefinitionId: string;
+  workflowVersionId: string;
   campaignId: string;
-  companyId: string;
-  contactId?: string;
+  targetType: TargetType;
+  companyId: string | null;
+  contactId: string | null;
   status: ExecutionStatus;
   currentNodeId: string;
   steps: NodeExecution[];
@@ -409,7 +553,25 @@ export interface WorkflowExecution {
   updatedAt: string;
 }
 
-export type AgentStatus = 'idle' | 'running' | 'waiting_approval' | 'completed' | 'failed' | 'disabled';
+/* -------------------------------------------------------------------------- */
+/* Structured Agent Contracts                                                  */
+/* -------------------------------------------------------------------------- */
+
+export type AgentStatus =
+  | 'idle'
+  | 'running'
+  | 'waiting_approval'
+  | 'completed'
+  | 'failed'
+  | 'disabled';
+
+export interface AgentToolDefinition {
+  id: string;
+  name: string;
+  description: string;
+  permission: 'read' | 'write' | 'execute';
+  requiresApproval: boolean;
+}
 
 export interface Agent {
   id: string;
@@ -420,9 +582,14 @@ export interface Agent {
   enabled: boolean;
   permissionLevel: 'read_only' | 'draft_only' | 'supervised_execute';
   allowedTools: string[];
+  toolDefinitions: AgentToolDefinition[];
   allowedData: string[];
-  inputSchema: string;
-  outputSchema: string;
+  inputSchema: JsonSchemaObject;
+  outputSchema: JsonSchemaObject;
+  timeoutMs: number;
+  maxAttempts: number;
+  maxTokens: number;
+  maxCost: Money;
   dailyLimit: number;
   usedToday: number;
   instructions: string;
@@ -433,18 +600,23 @@ export interface Agent {
 export interface AgentRun {
   id: string;
   agentId: string;
-  campaignId?: string;
-  companyId?: string;
+  campaignId?: string | null;
+  companyId?: string | null;
+  contactId?: string | null;
   taskTitle: string;
   inputsSummary: string;
   outputSummary: string;
   status: 'completed' | 'running' | 'waiting_approval' | 'failed';
   durationMs: number;
-  estimatedCost: number;
+  estimatedCost: Money;
   actionsTaken: string[];
   errorMessage?: string;
   createdAt: string;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Communications & Telephony                                                  */
+/* -------------------------------------------------------------------------- */
 
 export type ReplyIntent =
   | 'interested'
@@ -459,11 +631,16 @@ export type ReplyIntent =
 
 export interface Message {
   id: string;
+  providerMessageId?: string | null;
+  providerConversationId?: string | null;
+  idempotencyKey?: string | null;
   direction: 'outbound' | 'inbound';
   channel: 'whatsapp' | 'telegram' | 'email' | 'sms';
   text: string;
   sentAt: string;
+  receivedAt?: string | null;
   deliveryStatus: 'queued' | 'sent' | 'delivered' | 'read' | 'failed';
+  errorCode?: string | null;
   replyIntent?: ReplyIntent;
   approvalRequired?: boolean;
   approved?: boolean;
@@ -471,7 +648,8 @@ export interface Message {
 
 export interface Conversation {
   id: string;
-  companyId: string;
+  targetType: TargetType;
+  companyId: string | null;
   contactId: string;
   campaignId: string;
   channel: 'whatsapp' | 'telegram' | 'email' | 'sms';
@@ -492,16 +670,24 @@ export type CallOutcome =
   | 'won'
   | 'lost';
 
+export type CallDirection = 'inbound' | 'outbound';
+
 export type AttributionModel = 'call_number' | 'first_touch' | 'last_touch' | 'unknown';
 
 export interface CallRecord {
   id: string;
-  callerNumber: string; // LTR
+  providerCallId?: string | null;
+  providerEventId?: string | null;
+  callDirection: CallDirection;
+  sourceNumber: string; // LTR
+  destinationNumber: string; // LTR
   dialedDid: string; // LTR
-  companyId?: string;
-  contactId?: string;
-  campaignId?: string;
-  productId?: string;
+  trackingNumberId?: string | null;
+  targetType?: TargetType | null;
+  companyId?: string | null;
+  contactId?: string | null;
+  campaignId?: string | null;
+  productId?: string | null;
   attributionStatus: 'attributed' | 'unknown';
   attributionModel: AttributionModel;
   status: 'ringing' | 'answered' | 'missed' | 'ended';
@@ -511,8 +697,15 @@ export interface CallRecord {
   notes: string;
   isSimulated: boolean;
   startedAt: string;
-  endedAt?: string;
+  ringStartedAt?: string | null;
+  answeredAt?: string | null;
+  endedAt?: string | null;
+  hangupCause?: string | null;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Sales Pipeline, Tasks, Approvals, Activity, Integrations, Analytics         */
+/* -------------------------------------------------------------------------- */
 
 export type OpportunityStage =
   | 'new_opportunity'
@@ -527,13 +720,14 @@ export type OpportunityStage =
 export interface Opportunity {
   id: string;
   title: string;
-  companyId: string;
-  contactId?: string;
+  targetType: TargetType;
+  companyId: string | null;
+  contactId: string | null;
   productId: string;
-  campaignId?: string;
-  sourceCallId?: string;
+  campaignId?: string | null;
+  sourceCallId?: string | null;
   stage: OpportunityStage;
-  value: number;
+  value: Money;
   probability: number; // 0..100
   expectedCloseDate: string;
   assignedUser: string;
@@ -549,10 +743,10 @@ export interface TaskItem {
   title: string;
   description: string;
   type: 'call' | 'demo' | 'catalog' | 'quote' | 'follow_up' | 'review' | 'missed_call';
-  companyId?: string;
-  contactId?: string;
-  campaignId?: string;
-  opportunityId?: string;
+  companyId?: string | null;
+  contactId?: string | null;
+  campaignId?: string | null;
+  opportunityId?: string | null;
   dueDate: string;
   priority: 'high' | 'medium' | 'low';
   status: 'todo' | 'in_progress' | 'done';
@@ -573,9 +767,10 @@ export interface ApprovalItem {
   type: ApprovalType;
   title: string;
   requester: string;
-  campaignId?: string;
-  productId?: string;
-  companyId?: string;
+  campaignId?: string | null;
+  productId?: string | null;
+  companyId?: string | null;
+  contactId?: string | null;
   description: string;
   proposedInput: string;
   proposedOutput: string;
@@ -601,9 +796,10 @@ export interface ActivityEvent {
     | 'system';
   title: string;
   description: string;
-  companyId?: string;
-  campaignId?: string;
-  productId?: string;
+  companyId?: string | null;
+  contactId?: string | null;
+  campaignId?: string | null;
+  productId?: string | null;
   timestamp: string;
 }
 
@@ -633,10 +829,11 @@ export interface AnalyticsEvent {
     | 'opportunity_created'
     | 'opportunity_won'
     | 'opportunity_lost';
-  campaignId?: string;
-  productId?: string;
-  companyId?: string;
-  value?: number;
+  campaignId?: string | null;
+  productId?: string | null;
+  companyId?: string | null;
+  contactId?: string | null;
+  value?: Money | null;
   date: string; // YYYY-MM-DD
 }
 
@@ -655,15 +852,19 @@ export interface AppSettings {
 
 export interface SalesEngineState {
   schemaVersion: number;
+  workspaces: Workspace[];
+  businessUnits: BusinessUnit[];
   products: Product[];
   companies: Company[];
+  /** Unified B2B (companyId != null) and B2C (companyId == null) contacts. */
   contacts: Contact[];
-  individuals: IndividualProspect[];
   productMatches: ProductMatch[];
   audiences: Audience[];
+  trackingNumbers: TrackingNumber[];
   campaigns: Campaign[];
   enrollments: CampaignEnrollment[];
-  workflows: Workflow[];
+  workflowDefinitions: WorkflowDefinition[];
+  workflowVersions: WorkflowVersion[];
   executions: WorkflowExecution[];
   agents: Agent[];
   agentRuns: AgentRun[];

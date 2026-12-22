@@ -1,7 +1,18 @@
 import { useState } from 'react';
 import { Check, ChevronLeft, ChevronRight, X } from 'lucide-react';
-import type { Campaign, Workflow } from '../../domain/models';
-import { createDefaultNodeConfig, DEFAULT_WEIGHTS } from '../../domain/logic';
+import type {
+  Campaign,
+  TrackingNumber,
+  WorkflowDefinition,
+  WorkflowVersion,
+} from '../../domain/models';
+import {
+  createDefaultNodeConfig,
+  DEFAULT_WEIGHTS,
+  normalizePhone,
+} from '../../domain/logic';
+import { createMoney, DEFAULT_CURRENCY, SUPPORTED_CURRENCIES } from '../../domain/money';
+import { labelForCurrency } from '../../domain/formatters';
 import { useSalesEngine } from '../../state/store';
 import { Button, FormField, inputClass, selectClass } from '../ui/Primitives';
 
@@ -65,9 +76,14 @@ export function CampaignWizard({
   const [dedicatedDid, setDedicatedDid] = useState('021-91097720');
   const [targetQualifiedCalls, setTargetQualifiedCalls] = useState(15);
   const [maxBudget, setMaxBudget] = useState(20_000_000);
+  const [budgetCurrency, setBudgetCurrency] = useState(DEFAULT_CURRENCY);
   const [maxContactsPerDay, setMaxContactsPerDay] = useState(25);
 
   const selectedProduct = state.products.find((p) => p.id === productId);
+  const resolvedWorkspaceId =
+    selectedProduct?.workspaceId ?? state.workspaces[0]?.id ?? 'ws-jeyhani';
+  const resolvedBusinessUnitId =
+    selectedProduct?.businessUnitId ?? state.businessUnits[0]?.id ?? 'bu-software';
 
   const validateStep = (): boolean => {
     setError('');
@@ -87,99 +103,147 @@ export function CampaignWizard({
   };
 
   const handleFinish = (status: Campaign['status'], openCanvas: boolean) => {
-    const campId = `camp-${Date.now().toString(36)}`;
-    const wfId = `wf-${Date.now().toString(36)}`;
+    const suffix = Date.now().toString(36);
+    const campId = `camp-${suffix}`;
+    const wfId = `wf-${suffix}`;
+    const wfVersionId = `wfv-${suffix}-v1`;
+    const tnId = `tn-${suffix}`;
     const now = new Date().toISOString();
+    const isPublished = status === 'active';
+    const currency = selectedProduct?.unitPrice.currency ?? budgetCurrency;
 
-    const workflow: Workflow = {
+    const nodes = [
+      {
+        id: `${wfId}-start`,
+        type: 'start' as const,
+        label: 'شروع کمپین',
+        subtitle: 'ورود مخاطب به قیف',
+        position: { x: 40, y: 180 },
+        config: createDefaultNodeConfig('start'),
+      },
+      {
+        id: `${wfId}-disc`,
+        type: 'discovery' as const,
+        label: 'کشف مخاطب',
+        subtitle: 'منابع انتخاب‌شده در Wizard',
+        position: { x: 260, y: 180 },
+        config: createDefaultNodeConfig('discovery'),
+      },
+      {
+        id: `${wfId}-res`,
+        type: 'research' as const,
+        label: 'تحقیق و جمع‌آوری شواهد',
+        subtitle: 'تفکیک داده تأییدشده و تخمینی',
+        position: { x: 490, y: 180 },
+        config: createDefaultNodeConfig('research'),
+      },
+      {
+        id: `${wfId}-qual`,
+        type: 'qualification' as const,
+        label: 'صلاحیت‌سنجی',
+        subtitle: `حداقل امتیاز ${minScore}`,
+        position: { x: 720, y: 180 },
+        config: {
+          ...createDefaultNodeConfig('qualification'),
+          conditions: {
+            logic: {
+              combinator: 'all' as const,
+              rules: [
+                {
+                  id: `${wfId}-rule-score`,
+                  field: 'prospect.fit_score',
+                  operator: 'gte' as const,
+                  value: minScore,
+                },
+              ],
+            },
+            threshold: minScore,
+          },
+        },
+      },
+      {
+        id: `${wfId}-comm`,
+        type: 'communication' as const,
+        label: funnelTemplate === 'wholesale' ? 'ارسال کاتالوگ عمده' : 'ارسال پیشنهاد و CTA',
+        subtitle: 'WhatsApp — نیازمند تأیید',
+        position: { x: 960, y: 180 },
+        config: createDefaultNodeConfig('communication'),
+      },
+      {
+        id: `${wfId}-cond`,
+        type: 'condition' as const,
+        label: 'تماس ورودی / پاسخ مثبت؟',
+        subtitle: `بررسی خط ${dedicatedDid}`,
+        position: { x: 1200, y: 180 },
+        config: createDefaultNodeConfig('condition'),
+      },
+      {
+        id: `${wfId}-handoff`,
+        type: 'sales_handoff' as const,
+        label: 'انتقال به Sales Pipeline',
+        subtitle: 'ایجاد فرصت فروش',
+        position: { x: 1460, y: 90 },
+        config: createDefaultNodeConfig('sales_handoff'),
+      },
+      {
+        id: `${wfId}-end`,
+        type: 'end' as const,
+        label: 'پایان مسیر',
+        subtitle: 'بایگانی یا پیگیری بعدی',
+        position: { x: 1460, y: 290 },
+        config: createDefaultNodeConfig('end'),
+      },
+    ];
+
+    const edges = [
+      { id: `${wfId}-e1`, source: `${wfId}-start`, target: `${wfId}-disc` },
+      { id: `${wfId}-e2`, source: `${wfId}-disc`, target: `${wfId}-res` },
+      { id: `${wfId}-e3`, source: `${wfId}-res`, target: `${wfId}-qual` },
+      { id: `${wfId}-e4`, source: `${wfId}-qual`, target: `${wfId}-comm` },
+      { id: `${wfId}-e5`, source: `${wfId}-comm`, target: `${wfId}-cond` },
+      { id: `${wfId}-e6`, source: `${wfId}-cond`, target: `${wfId}-handoff`, sourceHandle: 'true', label: 'علاقه‌مند / تماس' },
+      { id: `${wfId}-e7`, source: `${wfId}-cond`, target: `${wfId}-end`, sourceHandle: 'false', label: 'عدم پاسخ' },
+    ];
+
+    const definition: WorkflowDefinition = {
       id: wfId,
       campaignId: campId,
       name: `قیف بازاریابی ${name.trim()}`,
-      version: 1,
-      status: status === 'active' ? 'active' : 'draft',
+      status: isPublished ? 'active' : 'draft',
+      draftVersionId: isPublished ? null : wfVersionId,
+      publishedVersionId: isPublished ? wfVersionId : null,
       updatedAt: now,
-      nodes: [
-        {
-          id: `${wfId}-start`,
-          type: 'start',
-          label: 'شروع کمپین',
-          subtitle: 'ورود مخاطب به قیف',
-          position: { x: 40, y: 180 },
-          config: createDefaultNodeConfig('start'),
-        },
-        {
-          id: `${wfId}-disc`,
-          type: 'discovery',
-          label: 'کشف مخاطب',
-          subtitle: 'منابع انتخاب‌شده در Wizard',
-          position: { x: 260, y: 180 },
-          config: createDefaultNodeConfig('discovery'),
-        },
-        {
-          id: `${wfId}-res`,
-          type: 'research',
-          label: 'تحقیق و جمع‌آوری شواهد',
-          subtitle: 'تفکیک داده تأییدشده و تخمینی',
-          position: { x: 490, y: 180 },
-          config: createDefaultNodeConfig('research'),
-        },
-        {
-          id: `${wfId}-qual`,
-          type: 'qualification',
-          label: 'صلاحیت‌سنجی',
-          subtitle: `حداقل امتیاز ${minScore}`,
-          position: { x: 720, y: 180 },
-          config: {
-            ...createDefaultNodeConfig('qualification'),
-            conditions: { expression: `prospect.fit_score >= ${minScore}`, threshold: minScore },
-          },
-        },
-        {
-          id: `${wfId}-comm`,
-          type: 'communication',
-          label: funnelTemplate === 'wholesale' ? 'ارسال کاتالوگ عمده' : 'ارسال پیشنهاد و CTA',
-          subtitle: 'WhatsApp — نیازمند تأیید',
-          position: { x: 960, y: 180 },
-          config: createDefaultNodeConfig('communication'),
-        },
-        {
-          id: `${wfId}-cond`,
-          type: 'condition',
-          label: 'تماس ورودی / پاسخ مثبت؟',
-          subtitle: `بررسی خط ${dedicatedDid}`,
-          position: { x: 1200, y: 180 },
-          config: createDefaultNodeConfig('condition'),
-        },
-        {
-          id: `${wfId}-handoff`,
-          type: 'sales_handoff',
-          label: 'انتقال به Sales Pipeline',
-          subtitle: 'ایجاد فرصت فروش',
-          position: { x: 1460, y: 90 },
-          config: createDefaultNodeConfig('sales_handoff'),
-        },
-        {
-          id: `${wfId}-end`,
-          type: 'end',
-          label: 'پایان مسیر',
-          subtitle: 'بایگانی یا پیگیری بعدی',
-          position: { x: 1460, y: 290 },
-          config: createDefaultNodeConfig('end'),
-        },
-      ],
-      edges: [
-        { id: `${wfId}-e1`, source: `${wfId}-start`, target: `${wfId}-disc` },
-        { id: `${wfId}-e2`, source: `${wfId}-disc`, target: `${wfId}-res` },
-        { id: `${wfId}-e3`, source: `${wfId}-res`, target: `${wfId}-qual` },
-        { id: `${wfId}-e4`, source: `${wfId}-qual`, target: `${wfId}-comm` },
-        { id: `${wfId}-e5`, source: `${wfId}-comm`, target: `${wfId}-cond` },
-        { id: `${wfId}-e6`, source: `${wfId}-cond`, target: `${wfId}-handoff`, sourceHandle: 'true', label: 'علاقه‌مند / تماس' },
-        { id: `${wfId}-e7`, source: `${wfId}-cond`, target: `${wfId}-end`, sourceHandle: 'false', label: 'عدم پاسخ' },
-      ],
+    };
+
+    const initialVersion: WorkflowVersion = {
+      id: wfVersionId,
+      workflowId: wfId,
+      versionNumber: 1,
+      nodes,
+      edges,
+      status: isPublished ? 'published' : 'draft',
+      createdAt: now,
+      publishedAt: isPublished ? now : null,
+      changeSummary: isPublished ? 'نسخه اولیه منتشرشده از Wizard' : 'نسخه پیش‌نویس اولیه از Wizard',
+    };
+
+    const trackingNumber: TrackingNumber = {
+      id: tnId,
+      workspaceId: resolvedWorkspaceId,
+      businessUnitId: resolvedBusinessUnitId,
+      number: dedicatedDid.trim(),
+      normalizedNumber: normalizePhone(dedicatedDid.trim()),
+      label: `خط اختصاصی ${name.trim()}`,
+      provider: 'demo_voip',
+      campaignIds: [campId],
+      status: 'active',
+      createdAt: now,
     };
 
     const campaign: Campaign = {
       id: campId,
+      workspaceId: resolvedWorkspaceId,
+      businessUnitId: resolvedBusinessUnitId,
       name: name.trim(),
       productId,
       description: description.trim() || goal,
@@ -187,7 +251,7 @@ export function CampaignWizard({
       type,
       market,
       status,
-      dedicatedDid: dedicatedDid.trim(),
+      trackingNumberIds: [tnId],
       startDate: now.slice(0, 10),
       endDate: '2027-06-01',
       icp: {
@@ -202,15 +266,15 @@ export function CampaignWizard({
       },
       discovery: {
         sources: [
-          { id: 'search', label: 'موتورهای جستجو', enabled: sources.search, costEstimate: 1_000_000 },
-          { id: 'maps', label: 'Google Maps / Places', enabled: sources.maps, costEstimate: 900_000 },
-          { id: 'directories', label: 'دایرکتوری‌های تجاری', enabled: sources.directories, costEstimate: 700_000 },
-          { id: 'social', label: 'پروفایل‌های عمومی اجتماعی', enabled: sources.social, costEstimate: 800_000 },
+          { id: 'search', label: 'موتورهای جستجو', enabled: sources.search, costEstimate: createMoney(1_000_000, budgetCurrency) },
+          { id: 'maps', label: 'Google Maps / Places', enabled: sources.maps, costEstimate: createMoney(900_000, budgetCurrency) },
+          { id: 'directories', label: 'دایرکتوری‌های تجاری', enabled: sources.directories, costEstimate: createMoney(700_000, budgetCurrency) },
+          { id: 'social', label: 'پروفایل‌های عمومی اجتماعی', enabled: sources.social, costEstimate: createMoney(800_000, budgetCurrency) },
         ],
         keywords: keywords.split('\n').map((s) => s.trim()).filter(Boolean),
         targetCount: 100,
         schedule: 'روزانه ساعت ۰۹:۰۰',
-        costCap: 5_000_000,
+        costCap: createMoney(5_000_000, budgetCurrency),
       },
       qualificationWeights: weights,
       minQualifiedScore: minScore,
@@ -229,18 +293,22 @@ export function CampaignWizard({
         targetQualifiedInboundCalls: targetQualifiedCalls,
         targetMeetings: Math.round(targetQualifiedCalls * 0.7),
         targetSales: Math.max(2, Math.round(targetQualifiedCalls * 0.3)),
-        targetRevenue: (selectedProduct?.unitPrice ?? 25_000_000) * 3,
-        maxBudget,
+        targetRevenue: createMoney((selectedProduct?.unitPrice.amount ?? 25_000_000) * 3, currency),
+        maxBudget: createMoney(maxBudget, budgetCurrency),
         maxContactsPerDay,
         maxAttempts: 3,
       },
-      costs: { discovery: 0, ai: 0, communication: 0 },
+      costs: {
+        discovery: createMoney(0, budgetCurrency),
+        ai: createMoney(0, budgetCurrency),
+        communication: createMoney(0, budgetCurrency),
+      },
       workflowId: wfId,
       createdAt: now,
       updatedAt: now,
     };
 
-    createCampaign(campaign, workflow);
+    createCampaign(campaign, { definition, initialVersion }, [trackingNumber]);
     onCreated(campId, openCanvas);
   };
 
@@ -503,12 +571,21 @@ export function CampaignWizard({
             )}
 
             {step === 9 && (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                 <FormField label="هدف تماس ورودی واجد شرایط">
                   <input type="number" className={`${inputClass} ltr text-right`} value={targetQualifiedCalls} onChange={(e) => setTargetQualifiedCalls(Number(e.target.value))} />
                 </FormField>
-                <FormField label="سقف بودجه کمپین (تومان)">
+                <FormField label="سقف بودجه کمپین">
                   <input type="number" className={`${inputClass} ltr text-right`} value={maxBudget} onChange={(e) => setMaxBudget(Number(e.target.value))} />
+                </FormField>
+                <FormField label="ارز بودجه (ISO 4217)">
+                  <select className={selectClass} value={budgetCurrency} onChange={(e) => setBudgetCurrency(e.target.value)}>
+                    {SUPPORTED_CURRENCIES.map((code) => (
+                      <option key={code} value={code}>
+                        {labelForCurrency(code)}
+                      </option>
+                    ))}
+                  </select>
                 </FormField>
                 <FormField label="حداکثر مخاطب در روز">
                   <input type="number" className={`${inputClass} ltr text-right`} value={maxContactsPerDay} onChange={(e) => setMaxContactsPerDay(Number(e.target.value))} />

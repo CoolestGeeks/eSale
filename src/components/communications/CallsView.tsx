@@ -6,6 +6,7 @@ import {
   formatDuration,
   formatNumber,
   formatPercent,
+  labelForCallDirection,
   labelForCallOutcome,
 } from '../../domain/formatters';
 import { computeDashboardKPIs } from '../../domain/logic';
@@ -22,7 +23,7 @@ import {
 } from '../ui/Primitives';
 
 export function CallsView() {
-  const { state, simulateIncomingCall, recordCallOutcome, navigate } = useSalesEngine();
+  const { state, appMode, simulateIncomingCall, recordCallOutcome, navigate } = useSalesEngine();
   const [tab, setTab] = useState('all');
   const [campaignFilter, setCampaignFilter] = useState('all');
   const [outcomeTarget, setOutcomeTarget] = useState<CallRecord | null>(null);
@@ -58,6 +59,7 @@ export function CallsView() {
           <Button
             size="sm"
             variant="primary"
+            disabled={appMode !== 'demo'}
             icon={<PhoneIncoming className="w-3.5 h-3.5" />}
             onClick={() => simulateIncomingCall({ missed: false })}
           >
@@ -66,6 +68,7 @@ export function CallsView() {
           <Button
             size="sm"
             variant="danger"
+            disabled={appMode !== 'demo'}
             icon={<PhoneMissed className="w-3.5 h-3.5" />}
             onClick={() => simulateIncomingCall({ missed: true })}
           >
@@ -74,6 +77,7 @@ export function CallsView() {
           <Button
             size="sm"
             variant="secondary"
+            disabled={appMode !== 'demo'}
             icon={<HelpCircle className="w-3.5 h-3.5" />}
             onClick={() => simulateIncomingCall({ unknownCaller: true })}
           >
@@ -138,12 +142,19 @@ export function CallsView() {
               </thead>
               <tbody className="divide-y divide-[#1f2a38]">
                 {filtered.map((call) => {
-                  const comp = state.companies.find((c) => c.id === call.companyId);
-                  const camp = state.campaigns.find((c) => c.id === call.campaignId);
+                  const comp = call.companyId
+                    ? state.companies.find((c) => c.id === call.companyId)
+                    : null;
+                  const contact = call.contactId
+                    ? state.contacts.find((ct) => ct.id === call.contactId)
+                    : null;
+                  const camp = call.campaignId
+                    ? state.campaigns.find((c) => c.id === call.campaignId)
+                    : null;
                   return (
                     <tr key={call.id} className="hover:bg-[#151c27]">
                       <td className="py-3 px-4">
-                        <div className="font-medium text-slate-100">
+                        <div className="font-medium text-slate-100 flex items-center gap-1.5 flex-wrap">
                           {comp ? (
                             <button
                               type="button"
@@ -152,11 +163,16 @@ export function CallsView() {
                             >
                               {comp.name}
                             </button>
+                          ) : contact ? (
+                            <span>{contact.name}</span>
                           ) : (
                             'تماس ناشناس'
                           )}
+                          {call.callDirection === 'outbound' && (
+                            <span className="text-[10px] text-slate-500">({labelForCallDirection(call.callDirection)})</span>
+                          )}
                         </div>
-                        <div className="ltr font-mono text-[11px] text-slate-500 text-right">{call.callerNumber}</div>
+                        <div className="ltr font-mono text-[11px] text-slate-500 text-right">{call.sourceNumber}</div>
                       </td>
                       <td className="py-3 px-4 ltr font-mono text-right text-slate-300">{call.dialedDid}</td>
                       <td className="py-3 px-4 text-slate-300">
@@ -209,7 +225,7 @@ export function CallsView() {
         open={Boolean(outcomeTarget)}
         onClose={() => setOutcomeTarget(null)}
         title="ثبت نتیجه تماس"
-        subtitle={outcomeTarget ? `شماره: ${outcomeTarget.callerNumber}` : undefined}
+        subtitle={outcomeTarget ? `شماره: ${outcomeTarget.sourceNumber}` : undefined}
       >
         {outcomeTarget && (
           <div className="space-y-4">
@@ -251,7 +267,7 @@ export function CallsView() {
               <input type="checkbox" checked={isQualified} onChange={(e) => setIsQualified(e.target.checked)} className="accent-blue-500" />
               <span>تماس واجد شرایط (Qualified Inbound Call)</span>
             </label>
-            {outcomeTarget.companyId && (
+            {(outcomeTarget.companyId || outcomeTarget.contactId) && (
               <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
                 <input type="checkbox" checked={createOpp} onChange={(e) => setCreateOpp(e.target.checked)} className="accent-blue-500" />
                 <span>ایجاد فرصت فروش مرتبط در Sales Pipeline</span>
@@ -262,7 +278,8 @@ export function CallsView() {
               <Button
                 variant="primary"
                 onClick={() => {
-                  recordCallOutcome(outcomeTarget.id, outcome, isQualified, notes, Boolean(outcomeTarget.companyId && createOpp));
+                  const hasTarget = Boolean(outcomeTarget.companyId || outcomeTarget.contactId);
+                  recordCallOutcome(outcomeTarget.id, outcome, isQualified, notes, Boolean(hasTarget && createOpp));
                   setOutcomeTarget(null);
                 }}
               >

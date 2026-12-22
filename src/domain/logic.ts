@@ -3,13 +3,26 @@ import type {
   Campaign,
   Company,
   Contact,
+  JsonSchemaObject,
+  Money,
   QualificationStatus,
   QualificationWeights,
   SalesEngineState,
   ScoreBreakdown,
-  Workflow,
+  TrackingNumber,
+  WorkflowConditionGroup,
+  WorkflowDefinition,
+  WorkflowEdgeModel,
   WorkflowNodeModel,
+  WorkflowVersion,
 } from './models';
+import {
+  DEFAULT_CURRENCY,
+  divideMoney,
+  sumMoneyByCurrency,
+  type CurrencyTotalsSummary,
+} from './money';
+import { validateJsonSchemaObject, validateWorkflowConditionGroup } from './validation';
 import { findInvalidVariables } from './variables';
 
 /* -------------------------------------------------------------------------- */
@@ -79,6 +92,41 @@ export function checkDuplicateCompany(
   return { isDuplicate: false, matchedCompany: null, matchedBy: [] };
 }
 
+export interface DuplicateContactCheckResult {
+  isDuplicate: boolean;
+  matchedContact: Contact | null;
+  matchedBy: ('phone' | 'email')[];
+}
+
+export function checkDuplicateContact(
+  contacts: Contact[],
+  candidate: { phone?: string; email?: string },
+  ignoreId?: string
+): DuplicateContactCheckResult {
+  const candPhone = normalizePhone(candidate.phone || '');
+  const candEmail = normalizeEmail(candidate.email || '');
+
+  for (const contact of contacts) {
+    if (ignoreId && contact.id === ignoreId) continue;
+    const matchedBy: ('phone' | 'email')[] = [];
+    const ctPhone = normalizePhone(contact.phone);
+    const ctEmail = normalizeEmail(contact.email);
+
+    if (candPhone && ctPhone && candPhone.length >= 7 && candPhone === ctPhone) {
+      matchedBy.push('phone');
+    }
+    if (candEmail && ctEmail && candEmail === ctEmail) {
+      matchedBy.push('email');
+    }
+
+    if (matchedBy.length > 0) {
+      return { isDuplicate: true, matchedContact: contact, matchedBy };
+    }
+  }
+
+  return { isDuplicate: false, matchedContact: null, matchedBy: [] };
+}
+
 /* -------------------------------------------------------------------------- */
 /* Qualification Scoring                                                       */
 /* -------------------------------------------------------------------------- */
@@ -127,7 +175,29 @@ export function determineQualificationStatus(
 }
 
 /* -------------------------------------------------------------------------- */
-/* KPI & Revenue Calculations (Strict Zero-Denominator -> null / N/A)          */
+/* Tracking Number Helpers                                                     */
+/* -------------------------------------------------------------------------- */
+
+export function getCampaignTrackingNumbers(
+  state: Pick<SalesEngineState, 'trackingNumbers'>,
+  campaignId: string
+): TrackingNumber[] {
+  return state.trackingNumbers.filter((tn) => tn.campaignIds.includes(campaignId));
+}
+
+export function getPrimaryCampaignDid(
+  state: Pick<SalesEngineState, 'trackingNumbers'>,
+  campaignId: string
+): string {
+  const active = state.trackingNumbers.find(
+    (tn) => tn.campaignIds.includes(campaignId) && tn.status === 'active'
+  );
+  const any = state.trackingNumbers.find((tn) => tn.campaignIds.includes(campaignId));
+  return (active ?? any)?.number ?? '—';
+}
+
+/* -------------------------------------------------------------------------- */
+/* KPI & Multi-Currency Revenue Calculations                                   */
 /* -------------------------------------------------------------------------- */
 
 export interface ComputedKPIs {
@@ -145,10 +215,14 @@ export interface ComputedKPIs {
   activeOpportunities: number;
   wonDeals: number;
   lostDeals: number;
-  campaignRevenue: number;
-  pipelineValue: number;
-  totalCampaignCost: number;
-  costPerQualifiedCall: number | null;
+  /** Single-currency total when all won deals share one currency; null if mixed. */
+  campaignRevenue: Money | null;
+  campaignRevenueByCurrency: CurrencyTotalsSummary;
+  pipelineValue: Money | null;
+  pipelineValueByCurrency: CurrencyTotalsSummary;
+  totalCampaignCost: Money | null;
+  totalCampaignCostByCurrency: CurrencyTotalsSummary;
+  costPerQualifiedCall: Money | null;
   callToSaleConversion: number | null;
   pendingApprovals: number;
   openTasks: number;
@@ -173,58 +247,99 @@ export function isWithinDateRange(isoDate: string, days: number | 'all', referen
   return diffDays <= days;
 }
 
+export function getCampaignTotalCost(campaign: Campaign): CurrencyTotalsSummary {
+  return sumMoneyByCurrency(
+    [campaign.costs.discovery, campaign.costs.ai, campaign.costs.communication],
+    DEFAULT_CURRENCY
+  );
+}
+
 export function computeDashboardKPIs(
   state: SalesEngineState,
-  filters?: { productId?: string; campaignId?: string; days?: number | 'all'; now?: number }
+  filters?: {
+    productId?: string;
+    campaignId?: string;
+    businessUnitId?: string;
+    days?: number | 'all';
+    now?: number;
+  }
 ): ComputedKPIs {
   const days = filters?.days ?? 'all';
   const now = filters?.now ?? Date.now();
   const productId = filters?.productId || 'all';
   const campaignId = filters?.campaignId || 'all';
+  const businessUnitId = filters?.businessUnitId || 'all';
 
   const campaigns = state.campaigns.filter(
     (c) =>
       (productId === 'all' || c.productId === productId) &&
-      (campaignId === 'all' || c.id === campaignId)
+      (campaignId === 'all' || c.id === campaignId) &&
+      (businessUnitId === 'all' || c.businessUnitId === businessUnitId)
   );
   const campaignIds = new Set(campaigns.map((c) => c.id));
 
   const calls = state.calls.filter((call) => {
     const matchDate = isWithinDateRange(call.startedAt, days, now);
     const matchProduct = productId === 'all' || call.productId === productId;
-    const matchCampaign =
-      campaignId === 'all' || call.campaignId === campaignId;
-    return matchDate && matchProduct && matchCampaign;
+    const matchCampaign = campaignId === 'all' || call.campaignId === campaignId;
+    const matchBu =
+      businessUnitId === 'all' ||
+      (call.campaignId ? campaignIds.has(call.campaignId) : false);
+    return matchDate && matchProduct && matchCampaign && matchBu;
   });
 
   const opportunities = state.opportunities.filter((opp) => {
     const matchDate = isWithinDateRange(opp.createdAt, days, now);
     const matchProduct = productId === 'all' || opp.productId === productId;
     const matchCampaign = campaignId === 'all' || opp.campaignId === campaignId;
-    return matchDate && matchProduct && matchCampaign;
+    const matchBu =
+      businessUnitId === 'all' ||
+      (opp.campaignId ? campaignIds.has(opp.campaignId) : false);
+    return matchDate && matchProduct && matchCampaign && matchBu;
   });
 
   const matches = state.productMatches.filter(
     (m) => productId === 'all' || m.productId === productId
   );
-  const enrolledCompanyIds = new Set(
-    state.enrollments
-      .filter((e) => campaignId === 'all' || e.campaignId === campaignId)
-      .map((e) => e.companyId)
+
+  const relevantEnrollments = state.enrollments.filter(
+    (e) => campaignId === 'all' || e.campaignId === campaignId
   );
+  const enrolledCompanyIds = new Set(
+    relevantEnrollments.filter((e) => e.companyId !== null).map((e) => e.companyId as string)
+  );
+  const enrolledIndividualIds = new Set(
+    relevantEnrollments
+      .filter((e) => e.targetType === 'individual' && e.contactId !== null)
+      .map((e) => e.contactId as string)
+  );
+
   const relevantCompanies =
     campaignId === 'all'
       ? state.companies
       : state.companies.filter((c) => enrolledCompanyIds.has(c.id));
 
+  const standaloneIndividuals = state.contacts.filter((ct) => ct.companyId === null);
+  const relevantIndividuals =
+    campaignId === 'all' && productId === 'all'
+      ? standaloneIndividuals
+      : standaloneIndividuals.filter((ct) => enrolledIndividualIds.has(ct.id));
+
   const qualifiedCompanyIds = new Set(
     matches
-      .filter((m) => m.qualificationStatus === 'qualified' && m.companyId)
+      .filter((m) => m.qualificationStatus === 'qualified' && m.targetType === 'company' && m.companyId)
       .map((m) => m.companyId as string)
   );
-  const qualifiedProspects = relevantCompanies.filter((c) =>
-    qualifiedCompanyIds.has(c.id)
-  ).length;
+  const qualifiedIndividualIds = new Set(
+    matches
+      .filter((m) => m.qualificationStatus === 'qualified' && m.targetType === 'individual' && m.contactId)
+      .map((m) => m.contactId as string)
+  );
+
+  const qualifiedProspects =
+    relevantCompanies.filter((c) => qualifiedCompanyIds.has(c.id)).length +
+    relevantIndividuals.filter((ct) => qualifiedIndividualIds.has(ct.id)).length;
+  const totalProspects = relevantCompanies.length + relevantIndividuals.length;
 
   const totalInboundCalls = calls.length;
   const answeredCalls = calls.filter(
@@ -242,21 +357,31 @@ export function computeDashboardKPIs(
   const wonOpps = opportunities.filter((o) => o.stage === 'won');
   const wonFromCalls = wonOpps.filter((o) => Boolean(o.sourceCallId)).length;
   const lostDeals = opportunities.filter((o) => o.stage === 'lost').length;
-  const campaignRevenue = wonOpps.reduce((sum, o) => sum + o.value, 0);
-  const pipelineValue = opportunities
-    .filter((o) => o.stage !== 'won' && o.stage !== 'lost')
-    .reduce((sum, o) => sum + o.value, 0);
 
-  const totalCampaignCost = campaigns
-    .filter((c) => campaignIds.has(c.id))
-    .reduce((sum, c) => sum + c.costs.discovery + c.costs.ai + c.costs.communication, 0);
+  const campaignRevenueByCurrency = sumMoneyByCurrency(
+    wonOpps.map((o) => o.value),
+    DEFAULT_CURRENCY
+  );
+  const pipelineValueByCurrency = sumMoneyByCurrency(
+    opportunities.filter((o) => o.stage !== 'won' && o.stage !== 'lost').map((o) => o.value),
+    DEFAULT_CURRENCY
+  );
+
+  const costItems: Money[] = [];
+  for (const camp of campaigns) {
+    if (!campaignIds.has(camp.id)) continue;
+    costItems.push(camp.costs.discovery, camp.costs.ai, camp.costs.communication);
+  }
+  const totalCampaignCostByCurrency = sumMoneyByCurrency(costItems, DEFAULT_CURRENCY);
 
   return {
-    activeProducts: state.products.filter((p) => p.readiness === 'ready').length,
+    activeProducts: state.products.filter(
+      (p) => p.readiness === 'ready' && (businessUnitId === 'all' || p.businessUnitId === businessUnitId)
+    ).length,
     activeCampaigns: campaigns.filter((c) => c.status === 'active').length,
-    totalProspects: relevantCompanies.length + (campaignId === 'all' && productId === 'all' ? state.individuals.length : 0),
+    totalProspects,
     qualifiedProspects,
-    qualificationRate: safeRatioPercent(qualifiedProspects, relevantCompanies.length),
+    qualificationRate: safeRatioPercent(qualifiedProspects, totalProspects),
     totalInboundCalls,
     answeredCalls,
     missedCalls,
@@ -266,10 +391,16 @@ export function computeDashboardKPIs(
     activeOpportunities,
     wonDeals: wonOpps.length,
     lostDeals,
-    campaignRevenue,
-    pipelineValue,
-    totalCampaignCost,
-    costPerQualifiedCall: safeDivide(totalCampaignCost, qualifiedInboundCalls),
+    campaignRevenue: campaignRevenueByCurrency.singleCurrencyTotal,
+    campaignRevenueByCurrency,
+    pipelineValue: pipelineValueByCurrency.singleCurrencyTotal,
+    pipelineValueByCurrency,
+    totalCampaignCost: totalCampaignCostByCurrency.singleCurrencyTotal,
+    totalCampaignCostByCurrency,
+    costPerQualifiedCall: divideMoney(
+      totalCampaignCostByCurrency.singleCurrencyTotal,
+      qualifiedInboundCalls
+    ),
     callToSaleConversion: safeRatioPercent(wonFromCalls, qualifiedInboundCalls),
     pendingApprovals: state.approvals.filter((a) => a.status === 'pending').length,
     openTasks: state.tasks.filter((t) => t.status !== 'done').length,
@@ -277,19 +408,24 @@ export function computeDashboardKPIs(
 }
 
 /* -------------------------------------------------------------------------- */
-/* Call Attribution Logic                                                      */
+/* Call Attribution Logic (TrackingNumber-based, never guesses)                */
 /* -------------------------------------------------------------------------- */
 
 export interface CallAttributionResult {
   company: Company | null;
   contact: Contact | null;
   campaign: Campaign | null;
+  trackingNumber: TrackingNumber | null;
+  targetType: 'company' | 'individual' | null;
   attributionStatus: 'attributed' | 'unknown';
   attributionModel: CallRecord['attributionModel'];
 }
 
 export function attributeIncomingCall(
-  state: Pick<SalesEngineState, 'companies' | 'contacts' | 'campaigns' | 'enrollments'>,
+  state: Pick<
+    SalesEngineState,
+    'companies' | 'contacts' | 'campaigns' | 'enrollments' | 'trackingNumbers'
+  >,
   callerNumber: string,
   dialedDid: string
 ): CallAttributionResult {
@@ -299,31 +435,287 @@ export function attributeIncomingCall(
   const contact =
     state.contacts.find((c) => normalizePhone(c.phone) === normCaller) ?? null;
   const company = contact
-    ? state.companies.find((co) => co.id === contact.companyId) ?? null
+    ? contact.companyId
+      ? state.companies.find((co) => co.id === contact.companyId) ?? null
+      : null
     : state.companies.find((co) => normalizePhone(co.phone) === normCaller) ?? null;
 
-  // 1. Primary: dedicated campaign DID match
-  const didCampaign =
-    state.campaigns.find((c) => normalizePhone(c.dedicatedDid) === normDid) ?? null;
+  const targetType: 'company' | 'individual' | null = company
+    ? 'company'
+    : contact
+      ? 'individual'
+      : null;
 
-  if (didCampaign) {
-    return {
-      company,
-      contact,
-      campaign: didCampaign,
-      attributionStatus: 'attributed',
-      attributionModel: 'call_number',
-    };
+  // Primary attribution: active TrackingNumber exact normalized DID match
+  const matchedTracking =
+    state.trackingNumbers.find(
+      (tn) => normalizePhone(tn.normalizedNumber || tn.number) === normDid
+    ) ?? null;
+
+  if (matchedTracking && matchedTracking.campaignIds.length > 0) {
+    // Only attribute deterministically if there is a clear primary campaign or single match.
+    // For shared tracking numbers, pick the first active linked campaign.
+    const linkedCampaigns = matchedTracking.campaignIds
+      .map((id) => state.campaigns.find((c) => c.id === id))
+      .filter((c): c is Campaign => Boolean(c));
+
+    const resolvedCampaign =
+      linkedCampaigns.length === 1
+        ? linkedCampaigns[0]
+        : linkedCampaigns.find((c) => c.status === 'active') ?? linkedCampaigns[0] ?? null;
+
+    if (resolvedCampaign) {
+      return {
+        company,
+        contact,
+        campaign: resolvedCampaign,
+        trackingNumber: matchedTracking,
+        targetType,
+        attributionStatus: 'attributed',
+        attributionModel: 'call_number',
+      };
+    }
   }
 
-  // 2. Do NOT guess campaign if DID doesn't match
+  // Never guess campaign if DID is unrecognized or unlinked.
   return {
     company,
     contact,
     campaign: null,
+    trackingNumber: matchedTracking,
+    targetType,
     attributionStatus: 'unknown',
     attributionModel: 'unknown',
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Workflow Versioning (Immutable Published Versions)                          */
+/* -------------------------------------------------------------------------- */
+
+export function getWorkflowVersionForEditing(
+  definition: WorkflowDefinition,
+  versions: WorkflowVersion[]
+): WorkflowVersion | null {
+  if (definition.draftVersionId) {
+    const draft = versions.find((v) => v.id === definition.draftVersionId);
+    if (draft) return draft;
+  }
+  if (definition.publishedVersionId) {
+    return versions.find((v) => v.id === definition.publishedVersionId) ?? null;
+  }
+  const forDef = versions
+    .filter((v) => v.workflowId === definition.id)
+    .sort((a, b) => b.versionNumber - a.versionNumber);
+  return forDef[0] ?? null;
+}
+
+export function getWorkflowVersionHistory(
+  versions: WorkflowVersion[],
+  workflowId: string
+): WorkflowVersion[] {
+  return versions
+    .filter((v) => v.workflowId === workflowId)
+    .sort((a, b) => b.versionNumber - a.versionNumber);
+}
+
+/**
+ * Saves changes exclusively to a draft WorkflowVersion.
+ * NEVER overwrites or mutates a published or archived version.
+ */
+export function saveWorkflowDraft(
+  definitions: WorkflowDefinition[],
+  versions: WorkflowVersion[],
+  workflowId: string,
+  nodes: WorkflowNodeModel[],
+  edges: WorkflowEdgeModel[],
+  options?: { changeSummary?: string; now?: string; newVersionId?: string }
+): {
+  definitions: WorkflowDefinition[];
+  versions: WorkflowVersion[];
+  savedVersion: WorkflowVersion;
+} {
+  const def = definitions.find((d) => d.id === workflowId);
+  if (!def) {
+    throw new Error(`WorkflowDefinition not found: "${workflowId}"`);
+  }
+  const now = options?.now ?? new Date().toISOString();
+  const clonedNodes = structuredClone(nodes);
+  const clonedEdges = structuredClone(edges);
+
+  const existingDraft = def.draftVersionId
+    ? versions.find((v) => v.id === def.draftVersionId && v.status === 'draft')
+    : undefined;
+
+  if (existingDraft) {
+    const updatedDraft: WorkflowVersion = {
+      ...existingDraft,
+      nodes: clonedNodes,
+      edges: clonedEdges,
+      changeSummary: options?.changeSummary ?? existingDraft.changeSummary,
+    };
+    return {
+      definitions: definitions.map((d) => (d.id === workflowId ? { ...d, updatedAt: now } : d)),
+      versions: versions.map((v) => (v.id === existingDraft.id ? updatedDraft : v)),
+      savedVersion: updatedDraft,
+    };
+  }
+
+  const maxVersionNumber = versions
+    .filter((v) => v.workflowId === workflowId)
+    .reduce((max, v) => Math.max(max, v.versionNumber), 0);
+
+  const newDraft: WorkflowVersion = {
+    id: options?.newVersionId ?? `wfv-${workflowId}-v${maxVersionNumber + 1}-${Date.now().toString(36)}`,
+    workflowId,
+    versionNumber: maxVersionNumber + 1,
+    nodes: clonedNodes,
+    edges: clonedEdges,
+    status: 'draft',
+    createdAt: now,
+    publishedAt: null,
+    changeSummary: options?.changeSummary ?? `پیش‌نویس نسخه ${maxVersionNumber + 1}`,
+  };
+
+  return {
+    definitions: definitions.map((d) =>
+      d.id === workflowId ? { ...d, draftVersionId: newDraft.id, updatedAt: now } : d
+    ),
+    versions: [newDraft, ...versions],
+    savedVersion: newDraft,
+  };
+}
+
+/**
+ * Publishes a draft version as an immutable published WorkflowVersion.
+ * Existing published versions are never mutated (marked archived only if superseded,
+ * or preserved with their original nodes/edges/publishedAt untouched).
+ */
+export function publishWorkflowVersion(
+  definitions: WorkflowDefinition[],
+  versions: WorkflowVersion[],
+  workflowId: string,
+  versionId?: string,
+  options?: { changeSummary?: string; now?: string }
+): {
+  definitions: WorkflowDefinition[];
+  versions: WorkflowVersion[];
+  publishedVersion: WorkflowVersion;
+} {
+  const def = definitions.find((d) => d.id === workflowId);
+  if (!def) {
+    throw new Error(`WorkflowDefinition not found: "${workflowId}"`);
+  }
+  const targetId = versionId ?? def.draftVersionId;
+  if (!targetId) {
+    throw new Error(`No draft version available to publish for workflow "${workflowId}".`);
+  }
+  const target = versions.find((v) => v.id === targetId && v.workflowId === workflowId);
+  if (!target) {
+    throw new Error(`WorkflowVersion not found: "${targetId}".`);
+  }
+  if (target.status === 'published') {
+    throw new Error(`WorkflowVersion "${targetId}" is already published and immutable.`);
+  }
+  if (target.status === 'archived') {
+    throw new Error(`WorkflowVersion "${targetId}" is archived and cannot be re-published.`);
+  }
+
+  const now = options?.now ?? new Date().toISOString();
+  const publishedVersion: WorkflowVersion = {
+    ...target,
+    status: 'published',
+    publishedAt: now,
+    changeSummary: options?.changeSummary ?? target.changeSummary ?? `انتشار نسخه ${target.versionNumber}`,
+  };
+
+  const nextVersions = versions.map((v) => {
+    if (v.id === publishedVersion.id) return publishedVersion;
+    if (v.id === def.publishedVersionId && v.status === 'published') {
+      return { ...v, status: 'archived' as const };
+    }
+    return v;
+  });
+
+  const nextDefinitions = definitions.map((d) =>
+    d.id === workflowId
+      ? {
+          ...d,
+          status: 'active' as const,
+          publishedVersionId: publishedVersion.id,
+          draftVersionId: d.draftVersionId === publishedVersion.id ? null : d.draftVersionId,
+          updatedAt: now,
+        }
+      : d
+  );
+
+  return {
+    definitions: nextDefinitions,
+    versions: nextVersions,
+    publishedVersion,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Safe Structured Condition Evaluation (NO eval / NO Function)                */
+/* -------------------------------------------------------------------------- */
+
+function getNestedValue(context: Record<string, unknown>, path: string): unknown {
+  const parts = path.split('.');
+  let current: unknown = context;
+  for (const part of parts) {
+    if (current === null || current === undefined || typeof current !== 'object') {
+      return undefined;
+    }
+    current = (current as Record<string, unknown>)[part];
+  }
+  return current;
+}
+
+export function evaluateWorkflowCondition(
+  logic: WorkflowConditionGroup,
+  context: Record<string, unknown>
+): boolean {
+  const validation = validateWorkflowConditionGroup(logic);
+  if (!validation.valid || logic.rules.length === 0) {
+    return false;
+  }
+
+  const evalRule = (rule: WorkflowConditionGroup['rules'][number]): boolean => {
+    const actual = getNestedValue(context, rule.field);
+    switch (rule.operator) {
+      case 'exists':
+        return actual !== undefined && actual !== null && actual !== '';
+      case 'eq':
+        return actual === rule.value;
+      case 'neq':
+        return actual !== rule.value;
+      case 'gt':
+        return typeof actual === 'number' && typeof rule.value === 'number' && actual > rule.value;
+      case 'gte':
+        return typeof actual === 'number' && typeof rule.value === 'number' && actual >= rule.value;
+      case 'lt':
+        return typeof actual === 'number' && typeof rule.value === 'number' && actual < rule.value;
+      case 'lte':
+        return typeof actual === 'number' && typeof rule.value === 'number' && actual <= rule.value;
+      case 'contains':
+        if (typeof actual === 'string' && typeof rule.value === 'string') {
+          return actual.toLowerCase().includes(rule.value.toLowerCase());
+        }
+        if (Array.isArray(actual)) {
+          return actual.includes(rule.value);
+        }
+        return false;
+      case 'in':
+        return Array.isArray(rule.value) && rule.value.includes(actual as string | number);
+      default:
+        return false;
+    }
+  };
+
+  return logic.combinator === 'any'
+    ? logic.rules.some(evalRule)
+    : logic.rules.every(evalRule);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -337,7 +729,10 @@ export interface WorkflowValidationIssue {
   message: string;
 }
 
-export function validateWorkflow(workflow: Workflow): WorkflowValidationIssue[] {
+export function validateWorkflow(workflow: {
+  nodes: WorkflowNodeModel[];
+  edges: WorkflowEdgeModel[];
+}): WorkflowValidationIssue[] {
   const issues: WorkflowValidationIssue[] = [];
   const { nodes, edges } = workflow;
 
@@ -397,24 +792,45 @@ export function validateWorkflow(workflow: Workflow): WorkflowValidationIssue[] 
       });
     }
 
-    // Condition branch warning
-    if (node.type === 'condition' && (outgoingCount.get(node.id) ?? 0) < 2) {
-      issues.push({
-        id: `cond-branch-${node.id}`,
-        severity: 'warning',
-        nodeId: node.id,
-        message: `گره شرطی «${node.label}» باید حداقل دو شاخه خروجی داشته باشد.`,
-      });
+    // Condition branch + structured condition validation
+    if (node.type === 'condition') {
+      if ((outgoingCount.get(node.id) ?? 0) < 2) {
+        issues.push({
+          id: `cond-branch-${node.id}`,
+          severity: 'warning',
+          nodeId: node.id,
+          message: `گره شرطی «${node.label}» باید حداقل دو شاخه خروجی داشته باشد.`,
+        });
+      }
+      const condCheck = validateWorkflowConditionGroup(node.config.conditions.logic);
+      if (!condCheck.valid) {
+        issues.push({
+          id: `cond-invalid-${node.id}`,
+          severity: 'error',
+          nodeId: node.id,
+          message: `ساختار شرط در گره «${node.label}» نامعتبر است: ${condCheck.errors.join(' ')}`,
+        });
+      } else if (node.config.conditions.logic.rules.length === 0) {
+        issues.push({
+          id: `cond-empty-${node.id}`,
+          severity: 'warning',
+          nodeId: node.id,
+          message: `گره شرطی «${node.label}» هنوز قاعده شرطی ساختاریافته‌ای ندارد.`,
+        });
+      }
     }
 
-    // AI Agent expected output check
-    if (node.type === 'ai_agent' && !node.config.outputs.expectedSchema.trim()) {
-      issues.push({
-        id: `agent-output-${node.id}`,
-        severity: 'error',
-        nodeId: node.id,
-        message: `گره AI Agent «${node.label}» خروجی ساختاریافته (Expected Output) ندارد.`,
-      });
+    // AI Agent expected output JSON Schema check
+    if (node.type === 'ai_agent') {
+      const schemaCheck = validateJsonSchemaObject(node.config.outputs.expectedSchema);
+      if (!schemaCheck.valid || Object.keys(node.config.outputs.expectedSchema.properties).length === 0) {
+        issues.push({
+          id: `agent-output-${node.id}`,
+          severity: 'error',
+          nodeId: node.id,
+          message: `گره AI Agent «${node.label}» دارای JSON Schema معتبر برای خروجی نیست.`,
+        });
+      }
     }
 
     // Communication channel check
@@ -452,6 +868,47 @@ export function validateWorkflow(workflow: Workflow): WorkflowValidationIssue[] 
   return issues;
 }
 
+export function createDefaultOutputSchema(type: WorkflowNodeModel['type']): JsonSchemaObject {
+  if (type === 'ai_agent') {
+    return {
+      type: 'object',
+      title: 'AgentNodeOutput',
+      properties: {
+        offer_angle: { type: 'string', description: 'زاویه پیشنهادی پیام فروش' },
+        reasoning: { type: 'string', description: 'استدلال و ارجاع به شواهد' },
+        confidence: { type: 'number', description: 'درجه اطمینان بین ۰ تا ۱۰۰' },
+      },
+      required: ['offer_angle', 'reasoning', 'confidence'],
+      additionalProperties: false,
+    };
+  }
+  if (type === 'qualification') {
+    return {
+      type: 'object',
+      title: 'QualificationOutput',
+      properties: {
+        fit_score: { type: 'number', description: 'امتیاز تناسب بین ۰ تا ۱۰۰' },
+        status: {
+          type: 'string',
+          enum: ['qualified', 'review_required', 'disqualified'],
+          description: 'وضعیت صلاحیت',
+        },
+      },
+      required: ['fit_score', 'status'],
+      additionalProperties: false,
+    };
+  }
+  return {
+    type: 'object',
+    title: 'NodeResult',
+    properties: {
+      status: { type: 'string', enum: ['ok', 'skipped', 'needs_approval'] },
+    },
+    required: ['status'],
+    additionalProperties: true,
+  };
+}
+
 export function createDefaultNodeConfig(type: WorkflowNodeModel['type']): WorkflowNodeModel['config'] {
   return {
     general: {
@@ -487,18 +944,21 @@ export function createDefaultNodeConfig(type: WorkflowNodeModel['type']): Workfl
       sources: type === 'discovery' ? ['موتورهای جستجو', 'دایرکتوری‌های تجاری'] : undefined,
     },
     conditions: {
-      expression: type === 'condition' ? 'prospect.reply_received == true' : '',
+      logic: {
+        combinator: 'all',
+        rules:
+          type === 'condition'
+            ? [{ id: 'rule-default', field: 'prospect.reply_received', operator: 'eq', value: true }]
+            : type === 'qualification'
+              ? [{ id: 'rule-score', field: 'prospect.fit_score', operator: 'gte', value: 75 }]
+              : [],
+      },
       trueLabel: type === 'condition' ? 'بله / علاقه‌مند' : undefined,
       falseLabel: type === 'condition' ? 'خیر / بدون پاسخ' : undefined,
       threshold: type === 'qualification' ? 75 : undefined,
     },
     outputs: {
-      expectedSchema:
-        type === 'ai_agent'
-          ? '{ "offer_angle": "string", "reasoning": "string", "confidence": "number" }'
-          : type === 'qualification'
-            ? '{ "fit_score": "number", "status": "qualified|review_required|disqualified" }'
-            : '{ "status": "ok" }',
+      expectedSchema: createDefaultOutputSchema(type),
     },
     scheduling: {
       windowStart: '09:00',
@@ -514,15 +974,37 @@ export function createDefaultNodeConfig(type: WorkflowNodeModel['type']): Workfl
   };
 }
 
-export function revenueByProduct(state: SalesEngineState): { name: string; revenue: number; pipeline: number; wonCount: number }[] {
+/* -------------------------------------------------------------------------- */
+/* Multi-Currency Breakdown Helpers                                            */
+/* -------------------------------------------------------------------------- */
+
+export function revenueByProduct(state: SalesEngineState): {
+  productId: string;
+  name: string;
+  currency: string;
+  revenue: number;
+  pipeline: number;
+  revenueByCurrency: CurrencyTotalsSummary;
+  pipelineByCurrency: CurrencyTotalsSummary;
+  wonCount: number;
+}[] {
   return state.products.map((product) => {
     const opps = state.opportunities.filter((o) => o.productId === product.id);
     const won = opps.filter((o) => o.stage === 'won');
     const active = opps.filter((o) => o.stage !== 'won' && o.stage !== 'lost');
+    const revenueByCurrency = sumMoneyByCurrency(won.map((o) => o.value), product.unitPrice.currency);
+    const pipelineByCurrency = sumMoneyByCurrency(
+      active.map((o) => o.value),
+      product.unitPrice.currency
+    );
     return {
+      productId: product.id,
       name: product.name,
-      revenue: won.reduce((s, o) => s + o.value, 0),
-      pipeline: active.reduce((s, o) => s + o.value, 0),
+      currency: product.unitPrice.currency,
+      revenue: revenueByCurrency.singleCurrencyTotal?.amount ?? 0,
+      pipeline: pipelineByCurrency.singleCurrencyTotal?.amount ?? 0,
+      revenueByCurrency,
+      pipelineByCurrency,
       wonCount: won.length,
     };
   });
@@ -532,29 +1014,37 @@ export function revenueByCampaign(state: SalesEngineState): {
   id: string;
   name: string;
   revenue: number;
+  revenueByCurrency: CurrencyTotalsSummary;
   calls: number;
   qualifiedCalls: number;
   cost: number;
-  costPerQualifiedCall: number | null;
+  costByCurrency: CurrencyTotalsSummary;
+  costPerQualifiedCall: Money | null;
 }[] {
   return state.campaigns.map((camp) => {
     const opps = state.opportunities.filter((o) => o.campaignId === camp.id && o.stage === 'won');
     const calls = state.calls.filter((c) => c.campaignId === camp.id);
     const qualifiedCalls = calls.filter((c) => c.isQualified).length;
-    const cost = camp.costs.discovery + camp.costs.ai + camp.costs.communication;
+    const costByCurrency = getCampaignTotalCost(camp);
+    const revenueByCurrency = sumMoneyByCurrency(opps.map((o) => o.value), DEFAULT_CURRENCY);
     return {
       id: camp.id,
       name: camp.name,
-      revenue: opps.reduce((s, o) => s + o.value, 0),
+      revenue: revenueByCurrency.singleCurrencyTotal?.amount ?? 0,
+      revenueByCurrency,
       calls: calls.length,
       qualifiedCalls,
-      cost,
-      costPerQualifiedCall: safeDivide(cost, qualifiedCalls),
+      cost: costByCurrency.singleCurrencyTotal?.amount ?? 0,
+      costByCurrency,
+      costPerQualifiedCall: divideMoney(costByCurrency.singleCurrencyTotal, qualifiedCalls),
     };
   });
 }
 
-export function computeFunnelCounts(state: SalesEngineState, campaignId = 'all'): { stage: string; label: string; count: number }[] {
+export function computeFunnelCounts(
+  state: SalesEngineState,
+  campaignId = 'all'
+): { stage: string; label: string; count: number }[] {
   const enrollments = state.enrollments.filter((e) => campaignId === 'all' || e.campaignId === campaignId);
   const stages: { stage: string; label: string; order: number }[] = [
     { stage: 'discovered', label: 'شناسایی‌شده', order: 1 },

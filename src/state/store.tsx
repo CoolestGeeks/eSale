@@ -1,7 +1,16 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type {
   ActivityEvent,
   Agent,
+  ApplicationMode,
   ApprovalItem,
   Audience,
   CallOutcome,
@@ -20,62 +29,43 @@ import type {
   ReplyIntent,
   SalesEngineState,
   TaskItem,
-  Workflow,
+  TrackingNumber,
+  WorkflowDefinition,
+  WorkflowEdgeModel,
   WorkflowExecution,
+  WorkflowNodeModel,
+  WorkflowVersion,
 } from '../domain/models';
 import {
-  attributeIncomingCall,
-  calculateQualificationScore,
   checkDuplicateCompany,
-  DEFAULT_WEIGHTS,
-  determineQualificationStatus,
+  checkDuplicateContact,
+  getWorkflowVersionForEditing,
   normalizeDomain,
   normalizePhone,
+  publishWorkflowVersion as publishWfVersionPure,
+  saveWorkflowDraft as saveWfDraftPure,
 } from '../domain/logic';
-import { createSeedState, SCHEMA_VERSION } from '../mock/seedData';
+import { formatMoney } from '../domain/formatters';
+import { DEFAULT_CURRENCY } from '../domain/money';
+import { resolveApplicationMode } from '../api/clientConfig';
+import { createSalesEngineRepository, type MockRepository } from '../repositories';
+import {
+  buildDiscoverySimulation,
+  buildSimulatedAgentRun,
+  buildSimulatedInboundReplyMessage,
+  buildSimulatedIncomingCall,
+  DemoOperationBlockedError,
+} from '../services/demoOperations';
+import {
+  loadLocalNavigation,
+  loadLocalPreferences,
+  saveLocalNavigation,
+  saveLocalPreferences,
+  type LocalUiPreferences,
+  type NavigationContext,
+} from './localPreferences';
 
-const STORAGE_KEY = 'sales_engine_state_v1';
-const NAV_STORAGE_KEY = 'sales_engine_nav_v1';
-
-const VALID_PAGES = new Set<PageId>([
-  'dashboard',
-  'products',
-  'campaigns',
-  'prospects',
-  'audiences',
-  'inbox',
-  'calls',
-  'pipeline',
-  'tasks',
-  'agents',
-  'analytics',
-  'approvals',
-  'integrations',
-  'settings',
-]);
-
-const REQUIRED_ARRAY_KEYS: (keyof SalesEngineState)[] = [
-  'products',
-  'companies',
-  'contacts',
-  'individuals',
-  'productMatches',
-  'audiences',
-  'campaigns',
-  'enrollments',
-  'workflows',
-  'executions',
-  'agents',
-  'agentRuns',
-  'conversations',
-  'calls',
-  'opportunities',
-  'tasks',
-  'approvals',
-  'activities',
-  'integrations',
-  'analyticsEvents',
-];
+export type { NavigationContext, LocalUiPreferences };
 
 export interface ToastItem {
   id: string;
@@ -84,23 +74,18 @@ export interface ToastItem {
   tone: 'success' | 'warning' | 'error' | 'info';
 }
 
-export interface NavigationContext {
-  page: PageId;
-  selectedProductId?: string | null;
-  selectedCampaignId?: string | null;
-  selectedCompanyId?: string | null;
-  openWizardForProductId?: string | null;
-  campaignDetailTab?: string | null;
-}
-
 interface SalesEngineContextValue {
   state: SalesEngineState;
   nav: NavigationContext;
+  appMode: ApplicationMode;
+  repositorySource: 'mock' | 'api';
+  localPrefs: LocalUiPreferences;
   toasts: ToastItem[];
   liveCallId: string | null;
   globalSearch: string;
   setGlobalSearch: (q: string) => void;
   navigate: (next: Partial<NavigationContext> & { page: PageId }) => void;
+  updateLocalPrefs: (patch: Partial<LocalUiPreferences>) => void;
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
   resetDemoData: () => void;
@@ -109,33 +94,52 @@ interface SalesEngineContextValue {
   saveProduct: (product: Product) => void;
   deleteProduct: (id: string) => void;
 
-  // Campaigns & Workflows
-  createCampaign: (campaign: Campaign, workflow: Workflow) => void;
+  // Campaigns & Versioned Workflows
+  createCampaign: (
+    campaign: Campaign,
+    initialWorkflow: {
+      definition: WorkflowDefinition;
+      initialVersion: WorkflowVersion;
+    },
+    initialTrackingNumbers?: TrackingNumber[]
+  ) => void;
   updateCampaignStatus: (id: string, status: Campaign['status']) => void;
   updateCampaign: (campaign: Campaign) => void;
-  saveWorkflow: (workflow: Workflow) => void;
+  saveWorkflowDraft: (
+    workflowId: string,
+    nodes: WorkflowNodeModel[],
+    edges: WorkflowEdgeModel[],
+    changeSummary?: string
+  ) => WorkflowVersion | null;
+  publishWorkflowVersion: (
+    workflowId: string,
+    versionId?: string,
+    changeSummary?: string
+  ) => WorkflowVersion | null;
+  updateWorkflowStatus: (workflowId: string, status: WorkflowDefinition['status']) => void;
   recordWorkflowExecution: (execution: WorkflowExecution) => void;
 
-  // Prospects, Contacts & Deduplication
+  // Prospects, Unified B2B/B2C Contacts & Deduplication
   addCompany: (
     company: Omit<Company, 'id' | 'createdAt' | 'lastActivityAt' | 'domain'>,
     contact?: Omit<Contact, 'id' | 'companyId' | 'createdAt'>,
     allowForceMerge?: boolean
   ) => { ok: true; companyId: string } | { ok: false; matchedCompany: Company; matchedBy: string[] };
+  addIndividualContact: (
+    contact: Omit<Contact, 'id' | 'companyId' | 'createdAt'>
+  ) => { ok: true; contactId: string } | { ok: false; matchedContact: Contact; matchedBy: string[] };
   addProductMatch: (match: ProductMatch) => void;
-  enrollCompanyInCampaign: (campaignId: string, companyId: string, contactId?: string) => void;
+  enrollCompanyInCampaign: (campaignId: string, companyId: string, contactId?: string | null) => void;
+  enrollIndividualInCampaign: (campaignId: string, contactId: string) => void;
   updateEnrollmentStage: (enrollmentId: string, stage: CampaignEnrollment['funnelStage']) => void;
   addCompanyNote: (companyId: string, note: string) => void;
   toggleDoNotContact: (contactId: string) => void;
-  runDiscoverySimulation: (campaignId: string) => number;
   addAudience: (audience: Audience) => void;
 
   // Conversations
   sendMessage: (conversationId: string, text: string, channel: Conversation['channel']) => void;
-  simulateInboundReply: (conversationId: string, intent: ReplyIntent, text: string) => void;
 
-  // Calls & Live Call Overlay
-  simulateIncomingCall: (opts?: { missed?: boolean; campaignId?: string; companyId?: string; unknownCaller?: boolean }) => CallRecord;
+  // Live Call Overlay & Outcomes
   dismissLiveCall: () => void;
   answerLiveCall: (callId: string) => void;
   recordCallOutcome: (
@@ -156,9 +160,20 @@ interface SalesEngineContextValue {
   // Approvals, Agents, Integrations, Settings
   decideApproval: (id: string, status: ApprovalItem['status'], note?: string) => void;
   toggleAgentEnabled: (agentId: string) => void;
-  triggerAgentDemoRun: (agentId: string) => void;
   updateIntegration: (id: string, patch: Partial<Integration>) => void;
   updateSettings: (patch: Partial<SalesEngineState['settings']>) => void;
+
+  // Isolated Demo-only Simulated Operations (blocked in production mode)
+  runDiscoverySimulation: (campaignId: string) => number;
+  simulateInboundReply: (conversationId: string, intent: ReplyIntent, text: string) => void;
+  simulateIncomingCall: (opts?: {
+    missed?: boolean;
+    campaignId?: string;
+    companyId?: string;
+    contactId?: string;
+    unknownCaller?: boolean;
+  }) => CallRecord | null;
+  triggerAgentDemoRun: (agentId: string) => void;
 }
 
 const SalesEngineContext = createContext<SalesEngineContextValue | null>(null);
@@ -167,77 +182,40 @@ function uid(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function isValidState(value: unknown): value is SalesEngineState {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as Record<string, unknown>;
-  if (candidate.schemaVersion !== SCHEMA_VERSION) return false;
-  for (const key of REQUIRED_ARRAY_KEYS) {
-    if (!Array.isArray(candidate[key])) return false;
+export function SalesEngineProvider({
+  children,
+  initialMode,
+}: {
+  children: React.ReactNode;
+  initialMode?: ApplicationMode;
+}) {
+  const appMode = useMemo(() => resolveApplicationMode(initialMode), [initialMode]);
+  const repoRef = useRef<MockRepository | null>(null);
+  if (!repoRef.current) {
+    repoRef.current = createSalesEngineRepository({
+      mode: appMode,
+      backend: 'mock',
+    }) as MockRepository;
   }
-  const settings = candidate.settings;
-  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return false;
-  return typeof (settings as Record<string, unknown>).ownerName === 'string';
-}
 
-function loadInitialState(): SalesEngineState {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createSeedState();
-    const parsed: unknown = JSON.parse(raw);
-    if (!isValidState(parsed)) {
-      return createSeedState();
-    }
-    return parsed;
-  } catch {
-    return createSeedState();
-  }
-}
-
-function loadInitialNav(): NavigationContext {
-  try {
-    const raw = sessionStorage.getItem(NAV_STORAGE_KEY);
-    if (!raw) return { page: 'dashboard' };
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return { page: 'dashboard' };
-    const rec = parsed as Record<string, unknown>;
-    const page = typeof rec.page === 'string' && VALID_PAGES.has(rec.page as PageId)
-      ? (rec.page as PageId)
-      : 'dashboard';
-    return {
-      page,
-      selectedProductId: typeof rec.selectedProductId === 'string' ? rec.selectedProductId : null,
-      selectedCampaignId: typeof rec.selectedCampaignId === 'string' ? rec.selectedCampaignId : null,
-      selectedCompanyId: typeof rec.selectedCompanyId === 'string' ? rec.selectedCompanyId : null,
-      openWizardForProductId: typeof rec.openWizardForProductId === 'string' ? rec.openWizardForProductId : null,
-      campaignDetailTab: typeof rec.campaignDetailTab === 'string' ? rec.campaignDetailTab : null,
-    };
-  } catch {
-    return { page: 'dashboard' };
-  }
-}
-
-export function SalesEngineProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = useState<SalesEngineState>(loadInitialState);
-  const [nav, setNav] = useState<NavigationContext>(loadInitialNav);
+  const [state, setState] = useState<SalesEngineState>(() => repoRef.current!.loadState());
+  const [nav, setNav] = useState<NavigationContext>(loadLocalNavigation);
+  const [localPrefs, setLocalPrefs] = useState<LocalUiPreferences>(loadLocalPreferences);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [liveCallId, setLiveCallId] = useState<string | null>(null);
   const [globalSearch, setGlobalSearch] = useState('');
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // ignore storage quota errors
-    }
+    repoRef.current?.saveState(state);
   }, [state]);
 
   useEffect(() => {
-    try {
-      sessionStorage.setItem(NAV_STORAGE_KEY, JSON.stringify(nav));
-    } catch {
-      // ignore storage quota errors
-    }
+    saveLocalNavigation(nav);
   }, [nav]);
+
+  useEffect(() => {
+    saveLocalPreferences(localPrefs);
+  }, [localPrefs]);
 
   const pushToast = useCallback((toast: Omit<ToastItem, 'id'>) => {
     const id = uid('toast');
@@ -251,6 +229,21 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const handleBlockedDemoOp = useCallback(
+    (err: unknown) => {
+      if (err instanceof DemoOperationBlockedError) {
+        pushToast({
+          title: 'عملیات شبیه‌سازی مسدود شد',
+          description: 'در حالت Production اجرای سناریوهای دمو مجاز نیست.',
+          tone: 'error',
+        });
+        return;
+      }
+      throw err;
+    },
+    [pushToast]
+  );
+
   const appendActivity = (
     prev: SalesEngineState,
     event: Omit<ActivityEvent, 'id' | 'timestamp'>
@@ -263,29 +256,50 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
     setNav((prev) => ({
       ...prev,
       page: next.page,
-      selectedProductId: next.selectedProductId !== undefined ? next.selectedProductId : prev.page === next.page ? prev.selectedProductId : null,
-      selectedCampaignId: next.selectedCampaignId !== undefined ? next.selectedCampaignId : prev.page === next.page ? prev.selectedCampaignId : null,
-      selectedCompanyId: next.selectedCompanyId !== undefined ? next.selectedCompanyId : prev.page === next.page ? prev.selectedCompanyId : null,
+      selectedProductId:
+        next.selectedProductId !== undefined
+          ? next.selectedProductId
+          : prev.page === next.page
+            ? prev.selectedProductId
+            : null,
+      selectedCampaignId:
+        next.selectedCampaignId !== undefined
+          ? next.selectedCampaignId
+          : prev.page === next.page
+            ? prev.selectedCampaignId
+            : null,
+      selectedCompanyId:
+        next.selectedCompanyId !== undefined
+          ? next.selectedCompanyId
+          : prev.page === next.page
+            ? prev.selectedCompanyId
+            : null,
       openWizardForProductId: next.openWizardForProductId ?? null,
       campaignDetailTab: next.campaignDetailTab ?? null,
     }));
   }, []);
 
+  const updateLocalPrefs = useCallback((patch: Partial<LocalUiPreferences>) => {
+    setLocalPrefs((prev) => ({ ...prev, ...patch }));
+  }, []);
+
   const resetDemoData = useCallback(() => {
-    const fresh = createSeedState();
+    if (appMode !== 'demo') {
+      pushToast({
+        title: 'بازنشانی دمو در حالت Production مجاز نیست',
+        tone: 'error',
+      });
+      return;
+    }
+    const fresh = repoRef.current!.resetState();
     setState(fresh);
     setLiveCallId(null);
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
-    } catch {
-      // ignore storage quota errors
-    }
     pushToast({
       title: 'داده‌های دمو بازنشانی شد',
       description: 'تمام محصولات، کمپین‌ها، تماس‌ها و فرصت‌ها به حالت اولیه برگشتند.',
       tone: 'info',
     });
-  }, [pushToast]);
+  }, [appMode, pushToast]);
 
   const saveProduct = useCallback(
     (product: Product) => {
@@ -321,7 +335,7 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
           activities: appendActivity(prev, {
             type: 'product',
             title: `محصول «${target?.name ?? id}» حذف شد`,
-            description: 'حذف از مخزن محصولات دمو',
+            description: 'حذف از مخزن محصولات',
           }),
         };
       });
@@ -331,15 +345,22 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
   );
 
   const createCampaign = useCallback(
-    (campaign: Campaign, workflow: Workflow) => {
+    (
+      campaign: Campaign,
+      initialWorkflow: { definition: WorkflowDefinition; initialVersion: WorkflowVersion },
+      initialTrackingNumbers: TrackingNumber[] = []
+    ) => {
+      const didLabel = initialTrackingNumbers[0]?.number ?? '—';
       setState((prev) => ({
         ...prev,
         campaigns: [campaign, ...prev.campaigns],
-        workflows: [workflow, ...prev.workflows],
+        trackingNumbers: [...initialTrackingNumbers, ...prev.trackingNumbers],
+        workflowDefinitions: [initialWorkflow.definition, ...prev.workflowDefinitions],
+        workflowVersions: [initialWorkflow.initialVersion, ...prev.workflowVersions],
         activities: appendActivity(prev, {
           type: 'campaign',
           title: `کمپین جدید «${campaign.name}» ایجاد شد`,
-          description: `شماره ردیابی تماس: ${campaign.dedicatedDid}`,
+          description: `شماره ردیابی تماس: ${didLabel}`,
           campaignId: campaign.id,
           productId: campaign.productId,
         }),
@@ -384,31 +405,100 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
     [pushToast]
   );
 
-  const saveWorkflow = useCallback(
-    (workflow: Workflow) => {
+  const saveWorkflowDraft = useCallback(
+    (
+      workflowId: string,
+      nodes: WorkflowNodeModel[],
+      edges: WorkflowEdgeModel[],
+      changeSummary?: string
+    ): WorkflowVersion | null => {
+      let saved: WorkflowVersion | null = null;
       setState((prev) => {
-        const exists = prev.workflows.some((w) => w.id === workflow.id);
-        const nextWf = {
-          ...workflow,
-          version: exists ? workflow.version + 1 : 1,
-          updatedAt: new Date().toISOString(),
-        };
+        const result = saveWfDraftPure(
+          prev.workflowDefinitions,
+          prev.workflowVersions,
+          workflowId,
+          nodes,
+          edges,
+          { changeSummary }
+        );
+        saved = result.savedVersion;
+        const def = result.definitions.find((d) => d.id === workflowId);
         return {
           ...prev,
-          workflows: exists
-            ? prev.workflows.map((w) => (w.id === workflow.id ? nextWf : w))
-            : [nextWf, ...prev.workflows],
+          workflowDefinitions: result.definitions,
+          workflowVersions: result.versions,
           activities: appendActivity(prev, {
             type: 'workflow',
-            title: `نسخه ${nextWf.version} از Workflow ذخیره شد`,
-            description: workflow.name,
-            campaignId: workflow.campaignId,
+            title: `پیش‌نویس نسخه ${result.savedVersion.versionNumber} ذخیره شد`,
+            description: def?.name ?? workflowId,
+            campaignId: def?.campaignId ?? null,
           }),
         };
       });
-      pushToast({ title: 'Workflow ذخیره شد', tone: 'success' });
+      pushToast({
+        title: 'پیش‌نویس Workflow ذخیره شد',
+        description: 'نسخه‌های منتشرشده بدون تغییر باقی ماندند.',
+        tone: 'success',
+      });
+      return saved;
     },
     [pushToast]
+  );
+
+  const publishWorkflowVersion = useCallback(
+    (workflowId: string, versionId?: string, changeSummary?: string): WorkflowVersion | null => {
+      let published: WorkflowVersion | null = null;
+      try {
+        setState((prev) => {
+          const result = publishWfVersionPure(
+            prev.workflowDefinitions,
+            prev.workflowVersions,
+            workflowId,
+            versionId,
+            { changeSummary }
+          );
+          published = result.publishedVersion;
+          const def = result.definitions.find((d) => d.id === workflowId);
+          return {
+            ...prev,
+            workflowDefinitions: result.definitions,
+            workflowVersions: result.versions,
+            activities: appendActivity(prev, {
+              type: 'workflow',
+              title: `نسخه ${result.publishedVersion.versionNumber} از Workflow منتشر شد`,
+              description: `${def?.name ?? workflowId} (تغییرناپذیر)`,
+              campaignId: def?.campaignId ?? null,
+            }),
+          };
+        });
+        pushToast({
+          title: 'نسخه جدید Workflow منتشر شد',
+          description: 'این نسخه قفل و تغییرناپذیر است.',
+          tone: 'success',
+        });
+      } catch (err) {
+        pushToast({
+          title: 'انتشار نسخه انجام نشد',
+          description: err instanceof Error ? err.message : 'نسخه پیش‌نویس معتبری یافت نشد.',
+          tone: 'warning',
+        });
+      }
+      return published;
+    },
+    [pushToast]
+  );
+
+  const updateWorkflowStatus = useCallback(
+    (workflowId: string, status: WorkflowDefinition['status']) => {
+      setState((prev) => ({
+        ...prev,
+        workflowDefinitions: prev.workflowDefinitions.map((d) =>
+          d.id === workflowId ? { ...d, status, updatedAt: new Date().toISOString() } : d
+        ),
+      }));
+    },
+    []
   );
 
   const recordWorkflowExecution = useCallback((execution: WorkflowExecution) => {
@@ -418,9 +508,10 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
       activities: appendActivity(prev, {
         type: 'workflow',
         title: 'اجرای آزمایشی Workflow انجام شد',
-        description: `وضعیت اجرا: ${execution.status} · ${execution.steps.length} مرحله ثبت شد`,
+        description: `وضعیت اجرا: ${execution.status} · ${execution.steps.length} مرحله (نسخه ${execution.workflowVersionId})`,
         campaignId: execution.campaignId,
         companyId: execution.companyId,
+        contactId: execution.contactId,
       }),
     }));
   }, []);
@@ -523,38 +614,83 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
     [state.companies, pushToast]
   );
 
+  const addIndividualContact = useCallback(
+    (
+      contactInput: Omit<Contact, 'id' | 'companyId' | 'createdAt'>
+    ): { ok: true; contactId: string } | { ok: false; matchedContact: Contact; matchedBy: string[] } => {
+      const check = checkDuplicateContact(state.contacts, {
+        phone: contactInput.phone,
+        email: contactInput.email,
+      });
+      if (check.isDuplicate && check.matchedContact) {
+        return { ok: false, matchedContact: check.matchedContact, matchedBy: check.matchedBy };
+      }
+      const now = new Date().toISOString();
+      const contact: Contact = {
+        ...contactInput,
+        id: uid('cnt'),
+        companyId: null,
+        phone: normalizePhone(contactInput.phone),
+        createdAt: now,
+        updatedAt: now,
+      };
+      setState((prev) => ({
+        ...prev,
+        contacts: [contact, ...prev.contacts],
+        activities: appendActivity(prev, {
+          type: 'prospect',
+          title: `مشتری فردی (B2C) «${contact.name}» ثبت شد`,
+          description: contact.interest ?? contact.city ?? 'مستقل از شرکت',
+          contactId: contact.id,
+        }),
+      }));
+      pushToast({ title: 'مشتری فردی جدید ثبت شد', tone: 'success' });
+      return { ok: true, contactId: contact.id };
+    },
+    [state.contacts, pushToast]
+  );
+
   const addProductMatch = useCallback((match: ProductMatch) => {
     setState((prev) => ({
       ...prev,
       productMatches: [
         match,
         ...prev.productMatches.filter(
-          (m) => !(m.companyId === match.companyId && m.productId === match.productId)
+          (m) =>
+            !(
+              m.productId === match.productId &&
+              m.targetType === match.targetType &&
+              m.companyId === match.companyId &&
+              m.contactId === match.contactId
+            )
         ),
       ],
     }));
   }, []);
 
   const enrollCompanyInCampaign = useCallback(
-    (campaignId: string, companyId: string, contactId?: string) => {
+    (campaignId: string, companyId: string, contactId?: string | null) => {
       setState((prev) => {
         const exists = prev.enrollments.some(
-          (e) => e.campaignId === campaignId && e.companyId === companyId
+          (e) => e.campaignId === campaignId && e.targetType === 'company' && e.companyId === companyId
         );
         if (exists) return prev;
         const camp = prev.campaigns.find((c) => c.id === campaignId);
         const comp = prev.companies.find((c) => c.id === companyId);
         const match = prev.productMatches.find(
-          (m) => m.companyId === companyId && m.productId === camp?.productId
+          (m) => m.targetType === 'company' && m.companyId === companyId && m.productId === camp?.productId
         );
+        const wfDef = prev.workflowDefinitions.find((w) => w.campaignId === campaignId);
+        const wfVer = wfDef ? getWorkflowVersionForEditing(wfDef, prev.workflowVersions) : null;
         const now = new Date().toISOString();
         const enrollment: CampaignEnrollment = {
           id: uid('enr'),
           campaignId,
+          targetType: 'company',
           companyId,
-          contactId,
+          contactId: contactId ?? null,
           funnelStage: 'entered_campaign',
-          currentNodeId: prev.workflows.find((w) => w.campaignId === campaignId)?.nodes[0]?.id ?? 'start',
+          currentNodeId: wfVer?.nodes[0]?.id ?? 'start',
           status: 'active',
           fitScore: match?.fitScore ?? 70,
           lastTouchAt: now,
@@ -570,10 +706,61 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
             description: `امتیاز تناسب ثبت‌شده: ${enrollment.fitScore}/100`,
             campaignId,
             companyId,
+            contactId: contactId ?? null,
           }),
         };
       });
-      pushToast({ title: 'مخاطب وارد کمپین شد', tone: 'success' });
+      pushToast({ title: 'شرکت وارد کمپین شد', tone: 'success' });
+    },
+    [pushToast]
+  );
+
+  const enrollIndividualInCampaign = useCallback(
+    (campaignId: string, contactId: string) => {
+      setState((prev) => {
+        const exists = prev.enrollments.some(
+          (e) =>
+            e.campaignId === campaignId &&
+            e.targetType === 'individual' &&
+            e.contactId === contactId
+        );
+        if (exists) return prev;
+        const camp = prev.campaigns.find((c) => c.id === campaignId);
+        const contact = prev.contacts.find((ct) => ct.id === contactId && ct.companyId === null);
+        if (!contact) return prev;
+        const match = prev.productMatches.find(
+          (m) => m.targetType === 'individual' && m.contactId === contactId && m.productId === camp?.productId
+        );
+        const wfDef = prev.workflowDefinitions.find((w) => w.campaignId === campaignId);
+        const wfVer = wfDef ? getWorkflowVersionForEditing(wfDef, prev.workflowVersions) : null;
+        const now = new Date().toISOString();
+        const enrollment: CampaignEnrollment = {
+          id: uid('enr'),
+          campaignId,
+          targetType: 'individual',
+          companyId: null,
+          contactId,
+          funnelStage: 'entered_campaign',
+          currentNodeId: wfVer?.nodes[0]?.id ?? 'start',
+          status: 'active',
+          fitScore: match?.fitScore ?? 70,
+          lastTouchAt: now,
+          attempts: 0,
+          enrolledAt: now,
+        };
+        return {
+          ...prev,
+          enrollments: [enrollment, ...prev.enrollments],
+          activities: appendActivity(prev, {
+            type: 'campaign',
+            title: `مشتری فردی «${contact.name}» وارد کمپین «${camp?.name ?? ''}» شد`,
+            description: `امتیاز تناسب ثبت‌شده: ${enrollment.fitScore}/100`,
+            campaignId,
+            contactId,
+          }),
+        };
+      });
+      pushToast({ title: 'مشتری فردی وارد کمپین شد', tone: 'success' });
     },
     [pushToast]
   );
@@ -623,166 +810,14 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
               ? `قانون منع تماس (Do Not Contact) برای «${contact?.name ?? ''}» فعال شد`
               : `قانون منع تماس برای «${contact?.name ?? ''}» لغو شد`,
             description: 'این قاعده به‌صورت سراسری توسط تمام Agentها رعایت می‌شود.',
-            companyId: contact?.companyId,
+            companyId: contact?.companyId ?? null,
+            contactId,
           }),
         };
       });
       pushToast({ title: 'وضعیت اجازه تماس به‌روزرسانی شد', tone: 'warning' });
     },
     [pushToast]
-  );
-
-  const runDiscoverySimulation = useCallback(
-    (campaignId: string): number => {
-      const camp = state.campaigns.find((c) => c.id === campaignId);
-      if (!camp) return 0;
-      const samples =
-        camp.productId === 'prod-minakari'
-          ? [
-              {
-                name: 'گالری فیروزه اصفهان (دمو کشف‌شده)',
-                website: 'https://firoozeh-art-demo.ir',
-                phone: '03132219988',
-                email: 'hi@firoozeh-art-demo.ir',
-                industry: 'گالری‌های هنری',
-                city: 'اصفهان',
-              },
-              {
-                name: 'بوتیک هدیه ترمه (دمو کشف‌شده)',
-                website: 'https://termehgift-demo.ir',
-                phone: '02188991144',
-                email: 'buy@termehgift-demo.ir',
-                industry: 'فروشگاه هدیه',
-                city: 'تهران',
-              },
-            ]
-          : [
-              {
-                name: 'فروشگاه آنلاین سپهرشاپ (دمو کشف‌شده)',
-                website: 'https://sepehrshop-demo.ir',
-                phone: '02177664421',
-                email: 'ops@sepehrshop-demo.ir',
-                industry: 'تجارت الکترونیک',
-                city: 'تهران',
-              },
-              {
-                name: 'مارکت لوازم ورزشی آلفا (دمو کشف‌شده)',
-                website: 'https://alfasport-demo.ir',
-                phone: '02634419900',
-                email: 'support@alfasport-demo.ir',
-                industry: 'تجارت الکترونیک',
-                city: 'کرج',
-              },
-            ];
-
-      let added = 0;
-      const now = new Date().toISOString();
-      setState((prev) => {
-        const nextCompanies = [...prev.companies];
-        const nextMatches = [...prev.productMatches];
-        const nextEnrollments = [...prev.enrollments];
-        for (const s of samples) {
-          const dup = checkDuplicateCompany(nextCompanies, {
-            website: s.website,
-            phone: s.phone,
-            email: s.email,
-          });
-          if (dup.isDuplicate) continue;
-          added += 1;
-          const id = uid('comp');
-          nextCompanies.unshift({
-            id,
-            name: s.name,
-            domain: normalizeDomain(s.website),
-            website: s.website,
-            phone: normalizePhone(s.phone),
-            email: s.email,
-            industry: s.industry,
-            businessType: 'B2B',
-            size: '۱۰ تا ۳۰ نفر',
-            country: 'ایران',
-            city: s.city,
-            description: 'شرکت شناسایی‌شده از طریق اجرای شبیه‌سازی‌شده Discovery Agent.',
-            channels: ['وب‌سایت', 'اینستاگرام'],
-            socialProfiles: [],
-            evidence: [
-              {
-                id: uid('ev'),
-                finding: 'کشف اولیه بر اساس کلیدواژه‌های کمپین انجام شد.',
-                source: 'Discovery Agent (شبیه‌سازی)',
-                collectedAt: now,
-                confidence: 70,
-                verificationStatus: 'estimated',
-              },
-            ],
-            notes: [],
-            createdAt: now,
-            lastActivityAt: now,
-          });
-          const score = calculateQualificationScore(
-            {
-              industryFit: 85,
-              productRelevance: 80,
-              businessActivity: 78,
-              buyingSignals: 68,
-              contactQuality: 60,
-              decisionMakerAvailability: 55,
-            },
-            camp.qualificationWeights ?? DEFAULT_WEIGHTS
-          );
-          nextMatches.unshift({
-            id: uid('pm'),
-            productId: camp.productId,
-            companyId: id,
-            fitScore: score,
-            breakdown: {
-              industryFit: 85,
-              productRelevance: 80,
-              businessActivity: 78,
-              buyingSignals: 68,
-              contactQuality: 60,
-              decisionMakerAvailability: 55,
-            },
-            qualificationStatus: determineQualificationStatus(score, camp.minQualifiedScore),
-            reasons: ['هم‌راستایی صنعت و کلیدواژه‌ها با مخاطب هدف کمپین.'],
-            positiveEvidence: ['وب‌سایت فعال شناسایی شد.'],
-            missingEvidence: ['تصمیم‌گیرنده نهایی هنوز استخراج نشده است.'],
-            recommendedOffer: camp.offer.title,
-            updatedAt: now,
-          });
-          nextEnrollments.unshift({
-            id: uid('enr'),
-            campaignId: camp.id,
-            companyId: id,
-            funnelStage: 'discovered',
-            currentNodeId: 'n-disc',
-            status: 'active',
-            fitScore: score,
-            lastTouchAt: now,
-            attempts: 0,
-            enrolledAt: now,
-          });
-        }
-        return {
-          ...prev,
-          companies: nextCompanies,
-          productMatches: nextMatches,
-          enrollments: nextEnrollments,
-          activities: appendActivity(prev, {
-            type: 'agent',
-            title: `Discovery Agent تعداد ${added} شرکت جدید کشف کرد`,
-            description: `کمپین: ${camp.name} (تکراری‌ها فیلتر شدند)`,
-            campaignId: camp.id,
-          }),
-        };
-      });
-      pushToast({
-        title: added > 0 ? `${added} شرکت جدید کشف و ثبت شد` : 'تمام شرکت‌های نمونه قبلاً ثبت شده بودند',
-        tone: added > 0 ? 'success' : 'info',
-      });
-      return added;
-    },
-    [state.campaigns, pushToast]
   );
 
   const addAudience = useCallback(
@@ -817,6 +852,7 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
         return;
       }
       const now = new Date().toISOString();
+      const idempotencyKey = uid('idem');
       setState((prev) => {
         const conv = prev.conversations.find((c) => c.id === conversationId);
         if (!conv) return prev;
@@ -834,11 +870,16 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
                     ...c.messages,
                     {
                       id: uid('msg'),
+                      providerMessageId: null,
+                      providerConversationId: null,
+                      idempotencyKey,
                       direction: 'outbound',
                       channel,
                       text: text.trim(),
                       sentAt: now,
+                      receivedAt: null,
                       deliveryStatus: 'delivered',
+                      errorCode: null,
                       approved: true,
                     },
                   ],
@@ -852,14 +893,16 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
               type: 'message_sent',
               campaignId: conv.campaignId,
               companyId: conv.companyId,
+              contactId: conv.contactId,
               date: now.slice(0, 10),
             },
           ],
           activities: appendActivity(prev, {
             type: 'message',
-            title: `پیام شبیه‌سازی‌شده ارسال شد (${channel})`,
+            title: `پیام ارسال شد (${channel})`,
             description: text.trim().slice(0, 80),
             companyId: conv.companyId,
+            contactId: conv.contactId,
             campaignId: conv.campaignId,
           }),
         };
@@ -869,220 +912,17 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
     [state.conversations, state.contacts, pushToast]
   );
 
-  const simulateInboundReply = useCallback(
-    (conversationId: string, intent: ReplyIntent, text: string) => {
-      const now = new Date().toISOString();
-      setState((prev) => {
-        const conv = prev.conversations.find((c) => c.id === conversationId);
-        if (!conv) return prev;
-        const isOptOut = intent === 'opt_out';
-        const isDemo = intent === 'requesting_demo' || intent === 'interested';
-        const nextContacts = isOptOut
-          ? prev.contacts.map((ct) =>
-              ct.id === conv.contactId ? { ...ct, doNotContact: true } : ct
-            )
-          : prev.contacts;
-        const nextTasks =
-          intent === 'requesting_price' || intent === 'requesting_demo'
-            ? [
-                {
-                  id: uid('task'),
-                  title:
-                    intent === 'requesting_demo'
-                      ? 'هماهنگی جلسه دمو بر اساس پاسخ مخاطب'
-                      : 'ارسال لیست قیمت در پاسخ به پیام مخاطب',
-                  description: text,
-                  type: (intent === 'requesting_demo' ? 'demo' : 'quote') as TaskItem['type'],
-                  companyId: conv.companyId,
-                  contactId: conv.contactId,
-                  campaignId: conv.campaignId,
-                  dueDate: now.slice(0, 10),
-                  priority: 'high' as const,
-                  status: 'todo' as const,
-                  assignedUser: prev.settings.ownerName,
-                  createdAt: now,
-                },
-                ...prev.tasks,
-              ]
-            : prev.tasks;
-
-        return {
-          ...prev,
-          contacts: nextContacts,
-          tasks: nextTasks,
-          conversations: prev.conversations.map((c) =>
-            c.id === conversationId
-              ? {
-                  ...c,
-                  lastIntent: intent,
-                  unreadCount: c.unreadCount + 1,
-                  status: isOptOut ? 'opted_out' : isDemo ? 'handed_off' : 'needs_review',
-                  updatedAt: now,
-                  messages: [
-                    ...c.messages,
-                    {
-                      id: uid('msg'),
-                      direction: 'inbound',
-                      channel: c.channel,
-                      text,
-                      sentAt: now,
-                      deliveryStatus: 'read',
-                      replyIntent: intent,
-                    },
-                  ],
-                }
-              : c
-          ),
-          analyticsEvents: [
-            ...prev.analyticsEvents,
-            {
-              id: uid('ae'),
-              type: 'message_replied',
-              campaignId: conv.campaignId,
-              companyId: conv.companyId,
-              date: now.slice(0, 10),
-            },
-          ],
-          activities: appendActivity(prev, {
-            type: 'message',
-            title: isOptOut
-              ? 'مخاطب انصراف داد — منع تماس فعال شد'
-              : `پاسخ جدید دریافت و دسته‌بندی شد (${intent})`,
-            description: text.slice(0, 80),
-            companyId: conv.companyId,
-            campaignId: conv.campaignId,
-          }),
-        };
-      });
-      pushToast({
-        title: intent === 'opt_out' ? 'انصراف ثبت شد و ارسال‌ها متوقف شدند' : 'پاسخ شبیه‌سازی‌شده دریافت شد',
-        tone: intent === 'opt_out' ? 'warning' : 'info',
-      });
-    },
-    [pushToast]
-  );
-
-  const simulateIncomingCall = useCallback(
-    (opts?: { missed?: boolean; campaignId?: string; companyId?: string; unknownCaller?: boolean }): CallRecord => {
-      const camp =
-        (opts?.campaignId && state.campaigns.find((c) => c.id === opts.campaignId)) ||
-        state.campaigns.find((c) => c.status === 'active') ||
-        state.campaigns[0];
-
-      const company = opts?.unknownCaller
-        ? undefined
-        : (opts?.companyId && state.companies.find((c) => c.id === opts.companyId)) ||
-          state.companies.find((c) => {
-            const enr = state.enrollments.find((e) => e.campaignId === camp?.id && e.companyId === c.id);
-            return Boolean(enr);
-          }) ||
-          state.companies[0];
-
-      const contact = company
-        ? state.contacts.find((ct) => ct.companyId === company.id)
-        : undefined;
-
-      const callerNumber = opts?.unknownCaller ? '09128807766' : contact?.phone ?? company?.phone ?? '09121112233';
-      const dialedDid = opts?.unknownCaller ? '021-88001000' : camp?.dedicatedDid ?? '021-91094410';
-
-      const attr = attributeIncomingCall(state, callerNumber, dialedDid);
-      const now = new Date().toISOString();
-      const call: CallRecord = {
-        id: uid('call'),
-        callerNumber,
-        dialedDid,
-        companyId: attr.company?.id,
-        contactId: attr.contact?.id,
-        campaignId: attr.campaign?.id,
-        productId: attr.campaign?.productId,
-        attributionStatus: attr.attributionStatus,
-        attributionModel: attr.attributionModel,
-        status: opts?.missed ? 'missed' : 'ringing',
-        durationSec: 0,
-        isQualified: false,
-        notes: opts?.missed
-          ? 'تماس ورودی ازدست‌رفته (شبیه‌سازی)'
-          : 'تماس ورودی زنده در حال زنگ‌خوردن (شبیه‌سازی VoIP)',
-        isSimulated: true,
-        startedAt: now,
-      };
-
-      setState((prev) => {
-        const nextTasks = opts?.missed
-          ? [
-              {
-                id: uid('task'),
-                title: `پیگیری تماس ازدست‌رفته ${callerNumber}`,
-                description: attr.company
-                  ? `تماس از طرف ${attr.company.name} روی خط ${dialedDid} بدون پاسخ ماند.`
-                  : `تماس ناشناس روی خط ${dialedDid} بدون پاسخ ماند.`,
-                type: 'missed_call' as const,
-                companyId: attr.company?.id,
-                contactId: attr.contact?.id,
-                campaignId: attr.campaign?.id,
-                dueDate: now.slice(0, 10),
-                priority: 'high' as const,
-                status: 'todo' as const,
-                assignedUser: prev.settings.ownerName,
-                createdAt: now,
-              },
-              ...prev.tasks,
-            ]
-          : prev.tasks;
-
-        return {
-          ...prev,
-          calls: [call, ...prev.calls],
-          tasks: nextTasks,
-          analyticsEvents: [
-            ...prev.analyticsEvents,
-            {
-              id: uid('ae'),
-              type: opts?.missed ? 'missed_call' : 'inbound_call',
-              campaignId: attr.campaign?.id,
-              productId: attr.campaign?.productId,
-              companyId: attr.company?.id,
-              date: now.slice(0, 10),
-            },
-          ],
-          activities: appendActivity(prev, {
-            type: 'call',
-            title: opts?.missed
-              ? `تماس ازدست‌رفته از ${attr.company?.name ?? callerNumber}`
-              : `تماس ورودی جدید از ${attr.company?.name ?? callerNumber}`,
-            description:
-              attr.attributionStatus === 'attributed'
-                ? `انتساب به کمپین: ${attr.campaign?.name} (خط ${dialedDid})`
-                : `انتساب نامشخص (Unknown Attribution) — خط ${dialedDid}`,
-            companyId: attr.company?.id,
-            campaignId: attr.campaign?.id,
-          }),
-        };
-      });
-
-      if (opts?.missed) {
-        pushToast({
-          title: 'تماس ازدست‌رفته ثبت شد',
-          description: `وظیفه پیگیری برای ${attr.company?.name ?? callerNumber} به‌صورت خودکار ایجاد شد.`,
-          tone: 'error',
-        });
-      } else {
-        setLiveCallId(call.id);
-      }
-
-      return call;
-    },
-    [state, pushToast]
-  );
-
   const dismissLiveCall = useCallback(() => {
     setLiveCallId(null);
   }, []);
 
   const answerLiveCall = useCallback((callId: string) => {
+    const now = new Date().toISOString();
     setState((prev) => ({
       ...prev,
-      calls: prev.calls.map((c) => (c.id === callId ? { ...c, status: 'answered' } : c)),
+      calls: prev.calls.map((c) =>
+        c.id === callId ? { ...c, status: 'answered', answeredAt: now } : c
+      ),
     }));
   }, []);
 
@@ -1109,36 +949,52 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
                 notes: notes || c.notes,
                 durationSec: duration,
                 endedAt: now,
+                hangupCause: 'NORMAL_CLEARING',
               }
             : c
         );
 
         let nextOpps = prev.opportunities;
         let oppCreatedTitle = '';
-        if (createOpp && target.companyId) {
-          const comp = prev.companies.find((co) => co.id === target.companyId);
+        const hasValidTarget = Boolean(target.companyId || target.contactId);
+        if (createOpp && hasValidTarget) {
+          const comp = target.companyId
+            ? prev.companies.find((co) => co.id === target.companyId)
+            : undefined;
+          const contact = target.contactId
+            ? prev.contacts.find((ct) => ct.id === target.contactId)
+            : undefined;
           const prod = prev.products.find((p) => p.id === target.productId) ?? prev.products[0];
           const prodTitle = prod ? prod.name.split(' ').slice(0, 3).join(' ') : 'فرصت فروش';
-          const newOpp: Opportunity = {
-            id: uid('opp'),
-            title: `${prodTitle} — ${comp?.name ?? target.callerNumber}`,
-            companyId: target.companyId,
-            contactId: target.contactId,
-            productId: prod?.id ?? target.productId ?? '',
-            campaignId: target.campaignId,
-            sourceCallId: callId,
-            stage: outcome === 'won' ? 'won' : outcome === 'demo_requested' ? 'demo_requested' : 'new_opportunity',
-            value: prod?.unitPrice ?? 0,
-            probability: outcome === 'won' ? 100 : outcome === 'demo_requested' ? 60 : 35,
-            expectedCloseDate: new Date(Date.now() + 14 * 86400_000).toISOString().slice(0, 10),
-            assignedUser: prev.settings.ownerName,
-            nextAction: 'پیگیری پس از تماس ورودی',
-            notes: notes || 'ایجاد شده مستقیم از پنجره تماس زنده',
-            createdAt: now,
-            updatedAt: now,
-          };
-          nextOpps = [newOpp, ...prev.opportunities];
-          oppCreatedTitle = newOpp.title;
+          const isCompanyTarget = Boolean(target.companyId);
+          if (prod) {
+            const newOpp: Opportunity = {
+              id: uid('opp'),
+              title: `${prodTitle} — ${comp?.name ?? contact?.name ?? target.sourceNumber}`,
+              targetType: isCompanyTarget ? 'company' : 'individual',
+              companyId: isCompanyTarget ? (target.companyId ?? null) : null,
+              contactId: target.contactId ?? null,
+              productId: prod.id,
+              campaignId: target.campaignId ?? null,
+              sourceCallId: callId,
+              stage:
+                outcome === 'won'
+                  ? 'won'
+                  : outcome === 'demo_requested'
+                    ? 'demo_requested'
+                    : 'new_opportunity',
+              value: { ...prod.unitPrice },
+              probability: outcome === 'won' ? 100 : outcome === 'demo_requested' ? 60 : 35,
+              expectedCloseDate: new Date(Date.now() + 14 * 86400_000).toISOString().slice(0, 10),
+              assignedUser: prev.settings.ownerName,
+              nextAction: 'پیگیری پس از تماس ورودی',
+              notes: notes || 'ایجاد شده مستقیم از پنجره تماس زنده',
+              createdAt: now,
+              updatedAt: now,
+            };
+            nextOpps = [newOpp, ...prev.opportunities];
+            oppCreatedTitle = newOpp.title;
+          }
         }
 
         const nextAnalytics = [...prev.analyticsEvents];
@@ -1146,9 +1002,10 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
           nextAnalytics.push({
             id: uid('ae'),
             type: 'qualified_call',
-            campaignId: target.campaignId,
-            productId: target.productId,
-            companyId: target.companyId,
+            campaignId: target.campaignId ?? null,
+            productId: target.productId ?? null,
+            companyId: target.companyId ?? null,
+            contactId: target.contactId ?? null,
             date: now.slice(0, 10),
           });
         }
@@ -1164,8 +1021,9 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
             description: oppCreatedTitle
               ? `فرصت فروش «${oppCreatedTitle}» نیز ایجاد شد.`
               : notes || `نتیجه: ${outcome}`,
-            companyId: target.companyId,
-            campaignId: target.campaignId,
+            companyId: target.companyId ?? null,
+            contactId: target.contactId ?? null,
+            campaignId: target.campaignId ?? null,
           }),
         };
       });
@@ -1181,7 +1039,12 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
   const createOpportunity = useCallback(
     (oppInput: Omit<Opportunity, 'id' | 'createdAt' | 'updatedAt'>): Opportunity => {
       const now = new Date().toISOString();
-      const opp: Opportunity = { ...oppInput, id: uid('opp'), createdAt: now, updatedAt: now };
+      const opp: Opportunity = {
+        ...oppInput,
+        id: uid('opp'),
+        createdAt: now,
+        updatedAt: now,
+      };
       setState((prev) => ({
         ...prev,
         opportunities: [opp, ...prev.opportunities],
@@ -1190,9 +1053,10 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
           {
             id: uid('ae'),
             type: opp.stage === 'won' ? 'opportunity_won' : 'opportunity_created',
-            campaignId: opp.campaignId,
+            campaignId: opp.campaignId ?? null,
             productId: opp.productId,
             companyId: opp.companyId,
+            contactId: opp.contactId,
             value: opp.value,
             date: now.slice(0, 10),
           },
@@ -1200,9 +1064,10 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
         activities: appendActivity(prev, {
           type: 'opportunity',
           title: `فرصت فروش «${opp.title}» ایجاد شد`,
-          description: `مبلغ تخمینی: ${opp.value.toLocaleString('fa-IR')} تومان`,
+          description: `مبلغ تخمینی: ${formatMoney(opp.value)}`,
           companyId: opp.companyId,
-          campaignId: opp.campaignId,
+          contactId: opp.contactId,
+          campaignId: opp.campaignId ?? null,
           productId: opp.productId,
         }),
       }));
@@ -1248,9 +1113,10 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
                   {
                     id: uid('ae'),
                     type: stage === 'won' ? 'opportunity_won' : 'opportunity_lost',
-                    campaignId: opp.campaignId,
+                    campaignId: opp.campaignId ?? null,
                     productId: opp.productId,
                     companyId: opp.companyId,
+                    contactId: opp.contactId,
                     value: opp.value,
                     date: now.slice(0, 10),
                   },
@@ -1264,13 +1130,17 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
                 : `جابه‌جایی فرصت «${opp.title}»`,
             description: `مرحله جدید: ${stage}${lossReason ? ` · دلیل: ${lossReason}` : ''}`,
             companyId: opp.companyId,
-            campaignId: opp.campaignId,
+            contactId: opp.contactId,
+            campaignId: opp.campaignId ?? null,
             productId: opp.productId,
           }),
         };
       });
       pushToast({
-        title: stage === 'won' ? 'تبریک! معامله برنده شد و درآمد به‌روزرسانی گردید' : 'مرحله فرصت فروش تغییر کرد',
+        title:
+          stage === 'won'
+            ? 'تبریک! معامله برنده شد و درآمد به‌روزرسانی گردید'
+            : 'مرحله فرصت فروش تغییر کرد',
         tone: stage === 'won' ? 'success' : 'info',
       });
     },
@@ -1288,8 +1158,9 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
           type: 'task',
           title: `وظیفه جدید: «${task.title}»`,
           description: `اولویت: ${task.priority} · مسئول: ${task.assignedUser}`,
-          companyId: task.companyId,
-          campaignId: task.campaignId,
+          companyId: task.companyId ?? null,
+          contactId: task.contactId ?? null,
+          campaignId: task.campaignId ?? null,
         }),
       }));
       pushToast({ title: 'وظیفه جدید ثبت شد', tone: 'success' });
@@ -1362,14 +1233,20 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
                   ? `رد شد: ${apr.title}`
                   : `درخواست اصلاح: ${apr.title}`,
             description: note || apr.requester,
-            campaignId: apr.campaignId,
-            productId: apr.productId,
-            companyId: apr.companyId,
+            campaignId: apr.campaignId ?? null,
+            productId: apr.productId ?? null,
+            companyId: apr.companyId ?? null,
+            contactId: apr.contactId ?? null,
           }),
         };
       });
       pushToast({
-        title: status === 'approved' ? 'درخواست تأیید شد' : status === 'rejected' ? 'درخواست رد شد' : 'درخواست اصلاح ثبت شد',
+        title:
+          status === 'approved'
+            ? 'درخواست تأیید شد'
+            : status === 'rejected'
+              ? 'درخواست رد شد'
+              : 'درخواست اصلاح ثبت شد',
         tone: status === 'approved' ? 'success' : status === 'rejected' ? 'error' : 'warning',
       });
     },
@@ -1391,46 +1268,6 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
     [pushToast]
   );
 
-  const triggerAgentDemoRun = useCallback(
-    (agentId: string) => {
-      const now = new Date().toISOString();
-      setState((prev) => {
-        const agent = prev.agents.find((a) => a.id === agentId);
-        if (!agent || !agent.enabled) return prev;
-        const run = {
-          id: uid('run'),
-          agentId,
-          campaignId: prev.campaigns[0]?.id,
-          companyId: prev.companies[0]?.id,
-          taskTitle: `اجرای آزمایشی ${agent.roleTitle}`,
-          inputsSummary: 'sample_context=active_campaign',
-          outputSummary: 'خروجی ساختاریافته طبق Schema تعریف‌شده تولید و اعتبارسنجی شد.',
-          status: 'completed' as const,
-          durationMs: 900 + Math.floor(Math.random() * 1400),
-          estimatedCost: 9500,
-          actionsTaken: ['اعتبارسنجی ورودی', 'بررسی مجوز ابزارها', 'ثبت خروجی'],
-          createdAt: now,
-        };
-        return {
-          ...prev,
-          agents: prev.agents.map((a) =>
-            a.id === agentId
-              ? { ...a, usedToday: a.usedToday + 1, status: 'completed', lastRunAt: now }
-              : a
-          ),
-          agentRuns: [run, ...prev.agentRuns],
-          activities: appendActivity(prev, {
-            type: 'agent',
-            title: `اجرای موفق Agent: ${agent.name}`,
-            description: run.outputSummary,
-          }),
-        };
-      });
-      pushToast({ title: 'اجرای آزمایشی Agent با موفقیت ثبت شد', tone: 'success' });
-    },
-    [pushToast]
-  );
-
   const updateIntegration = useCallback(
     (id: string, patch: Partial<Integration>) => {
       setState((prev) => ({
@@ -1446,6 +1283,9 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
 
   const updateSettings = useCallback(
     (patch: Partial<SalesEngineState['settings']>) => {
+      if (typeof patch.demoBannerVisible === 'boolean') {
+        setLocalPrefs((prev) => ({ ...prev, demoBannerVisible: patch.demoBannerVisible! }));
+      }
       setState((prev) => ({
         ...prev,
         settings: { ...prev.settings, ...patch },
@@ -1455,15 +1295,270 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
     [pushToast]
   );
 
+  /* ------------------------------------------------------------------------ */
+  /* Isolated Demo-only Simulated Operations                                   */
+  /* ------------------------------------------------------------------------ */
+
+  const runDiscoverySimulation = useCallback(
+    (campaignId: string): number => {
+      try {
+        const result = buildDiscoverySimulation(appMode, state, campaignId);
+        if (!result) return 0;
+        if (result.addedCount > 0) {
+          setState((prev) => ({
+            ...prev,
+            companies: [...result.newCompanies, ...prev.companies],
+            productMatches: [...result.newMatches, ...prev.productMatches],
+            enrollments: [...result.newEnrollments, ...prev.enrollments],
+            activities: appendActivity(prev, {
+              type: 'agent',
+              title: `Discovery Agent تعداد ${result.addedCount} شرکت جدید کشف کرد`,
+              description: `کمپین: ${result.campaignName} (تکراری‌ها فیلتر شدند)`,
+              campaignId,
+            }),
+          }));
+        }
+        pushToast({
+          title:
+            result.addedCount > 0
+              ? `${result.addedCount} شرکت جدید کشف و ثبت شد`
+              : 'تمام شرکت‌های نمونه قبلاً ثبت شده بودند',
+          tone: result.addedCount > 0 ? 'success' : 'info',
+        });
+        return result.addedCount;
+      } catch (err) {
+        handleBlockedDemoOp(err);
+        return 0;
+      }
+    },
+    [appMode, state, pushToast, handleBlockedDemoOp]
+  );
+
+  const simulateInboundReply = useCallback(
+    (conversationId: string, intent: ReplyIntent, text: string) => {
+      try {
+        const now = new Date().toISOString();
+        setState((prev) => {
+          const conv = prev.conversations.find((c) => c.id === conversationId);
+          if (!conv) return prev;
+          const msg = buildSimulatedInboundReplyMessage(appMode, conv.channel, intent, text, now);
+          const isOptOut = intent === 'opt_out';
+          const isDemo = intent === 'requesting_demo' || intent === 'interested';
+          const nextContacts = isOptOut
+            ? prev.contacts.map((ct) =>
+                ct.id === conv.contactId ? { ...ct, doNotContact: true } : ct
+              )
+            : prev.contacts;
+          const nextTasks =
+            intent === 'requesting_price' || intent === 'requesting_demo'
+              ? [
+                  {
+                    id: uid('task'),
+                    title:
+                      intent === 'requesting_demo'
+                        ? 'هماهنگی جلسه دمو بر اساس پاسخ مخاطب'
+                        : 'ارسال لیست قیمت در پاسخ به پیام مخاطب',
+                    description: text,
+                    type: (intent === 'requesting_demo' ? 'demo' : 'quote') as TaskItem['type'],
+                    companyId: conv.companyId,
+                    contactId: conv.contactId,
+                    campaignId: conv.campaignId,
+                    dueDate: now.slice(0, 10),
+                    priority: 'high' as const,
+                    status: 'todo' as const,
+                    assignedUser: prev.settings.ownerName,
+                    createdAt: now,
+                  },
+                  ...prev.tasks,
+                ]
+              : prev.tasks;
+
+          return {
+            ...prev,
+            contacts: nextContacts,
+            tasks: nextTasks,
+            conversations: prev.conversations.map((c) =>
+              c.id === conversationId
+                ? {
+                    ...c,
+                    lastIntent: intent,
+                    unreadCount: c.unreadCount + 1,
+                    status: isOptOut ? 'opted_out' : isDemo ? 'handed_off' : 'needs_review',
+                    updatedAt: now,
+                    messages: [...c.messages, msg],
+                  }
+                : c
+            ),
+            analyticsEvents: [
+              ...prev.analyticsEvents,
+              {
+                id: uid('ae'),
+                type: 'message_replied',
+                campaignId: conv.campaignId,
+                companyId: conv.companyId,
+                contactId: conv.contactId,
+                date: now.slice(0, 10),
+              },
+            ],
+            activities: appendActivity(prev, {
+              type: 'message',
+              title: isOptOut
+                ? 'مخاطب انصراف داد — منع تماس فعال شد'
+                : `پاسخ جدید دریافت و دسته‌بندی شد (${intent})`,
+              description: text.slice(0, 80),
+              companyId: conv.companyId,
+              contactId: conv.contactId,
+              campaignId: conv.campaignId,
+            }),
+          };
+        });
+        pushToast({
+          title:
+            intent === 'opt_out'
+              ? 'انصراف ثبت شد و ارسال‌ها متوقف شدند'
+              : 'پاسخ شبیه‌سازی‌شده دریافت شد',
+          tone: intent === 'opt_out' ? 'warning' : 'info',
+        });
+      } catch (err) {
+        handleBlockedDemoOp(err);
+      }
+    },
+    [appMode, pushToast, handleBlockedDemoOp]
+  );
+
+  const simulateIncomingCall = useCallback(
+    (opts?: {
+      missed?: boolean;
+      campaignId?: string;
+      companyId?: string;
+      contactId?: string;
+      unknownCaller?: boolean;
+    }): CallRecord | null => {
+      try {
+        const { call, attr } = buildSimulatedIncomingCall(appMode, state, opts);
+        const now = call.startedAt;
+
+        setState((prev) => {
+          const nextTasks = opts?.missed
+            ? [
+                {
+                  id: uid('task'),
+                  title: `پیگیری تماس ازدست‌رفته ${call.sourceNumber}`,
+                  description: attr.company
+                    ? `تماس از طرف ${attr.company.name} روی خط ${call.dialedDid} بدون پاسخ ماند.`
+                    : attr.contact
+                      ? `تماس از طرف ${attr.contact.name} روی خط ${call.dialedDid} بدون پاسخ ماند.`
+                      : `تماس ناشناس روی خط ${call.dialedDid} بدون پاسخ ماند.`,
+                  type: 'missed_call' as const,
+                  companyId: attr.company?.id ?? null,
+                  contactId: attr.contact?.id ?? null,
+                  campaignId: attr.campaign?.id ?? null,
+                  dueDate: now.slice(0, 10),
+                  priority: 'high' as const,
+                  status: 'todo' as const,
+                  assignedUser: prev.settings.ownerName,
+                  createdAt: now,
+                },
+                ...prev.tasks,
+              ]
+            : prev.tasks;
+
+          return {
+            ...prev,
+            calls: [call, ...prev.calls],
+            tasks: nextTasks,
+            analyticsEvents: [
+              ...prev.analyticsEvents,
+              {
+                id: uid('ae'),
+                type: opts?.missed ? 'missed_call' : 'inbound_call',
+                campaignId: attr.campaign?.id ?? null,
+                productId: attr.campaign?.productId ?? null,
+                companyId: attr.company?.id ?? null,
+                contactId: attr.contact?.id ?? null,
+                date: now.slice(0, 10),
+              },
+            ],
+            activities: appendActivity(prev, {
+              type: 'call',
+              title: opts?.missed
+                ? `تماس ازدست‌رفته از ${attr.company?.name ?? attr.contact?.name ?? call.sourceNumber}`
+                : `تماس ورودی جدید از ${attr.company?.name ?? attr.contact?.name ?? call.sourceNumber}`,
+              description:
+                attr.attributionStatus === 'attributed'
+                  ? `انتساب به کمپین: ${attr.campaign?.name} (خط ${call.dialedDid})`
+                  : `انتساب نامشخص (Unknown Attribution) — خط ${call.dialedDid}`,
+              companyId: attr.company?.id ?? null,
+              contactId: attr.contact?.id ?? null,
+              campaignId: attr.campaign?.id ?? null,
+            }),
+          };
+        });
+
+        if (opts?.missed) {
+          pushToast({
+            title: 'تماس ازدست‌رفته ثبت شد',
+            description: `وظیفه پیگیری برای ${attr.company?.name ?? attr.contact?.name ?? call.sourceNumber} به‌صورت خودکار ایجاد شد.`,
+            tone: 'error',
+          });
+        } else {
+          setLiveCallId(call.id);
+        }
+
+        return call;
+      } catch (err) {
+        handleBlockedDemoOp(err);
+        return null;
+      }
+    },
+    [appMode, state, pushToast, handleBlockedDemoOp]
+  );
+
+  const triggerAgentDemoRun = useCallback(
+    (agentId: string) => {
+      try {
+        const run = buildSimulatedAgentRun(appMode, state, agentId);
+        if (!run) return;
+        const now = run.createdAt;
+        setState((prev) => {
+          const agent = prev.agents.find((a) => a.id === agentId);
+          if (!agent) return prev;
+          return {
+            ...prev,
+            agents: prev.agents.map((a) =>
+              a.id === agentId
+                ? { ...a, usedToday: a.usedToday + 1, status: 'completed', lastRunAt: now }
+                : a
+            ),
+            agentRuns: [run, ...prev.agentRuns],
+            activities: appendActivity(prev, {
+              type: 'agent',
+              title: `اجرای موفق Agent: ${agent.name}`,
+              description: run.outputSummary,
+            }),
+          };
+        });
+        pushToast({ title: 'اجرای آزمایشی Agent با موفقیت ثبت شد', tone: 'success' });
+      } catch (err) {
+        handleBlockedDemoOp(err);
+      }
+    },
+    [appMode, state, pushToast, handleBlockedDemoOp]
+  );
+
   const value = useMemo<SalesEngineContextValue>(
     () => ({
       state,
       nav,
+      appMode,
+      repositorySource: repoRef.current?.source ?? 'mock',
+      localPrefs,
       toasts,
       liveCallId,
       globalSearch,
       setGlobalSearch,
       navigate,
+      updateLocalPrefs,
       pushToast,
       dismissToast,
       resetDemoData,
@@ -1472,19 +1567,20 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
       createCampaign,
       updateCampaignStatus,
       updateCampaign,
-      saveWorkflow,
+      saveWorkflowDraft,
+      publishWorkflowVersion,
+      updateWorkflowStatus,
       recordWorkflowExecution,
       addCompany,
+      addIndividualContact,
       addProductMatch,
       enrollCompanyInCampaign,
+      enrollIndividualInCampaign,
       updateEnrollmentStage,
       addCompanyNote,
       toggleDoNotContact,
-      runDiscoverySimulation,
       addAudience,
       sendMessage,
-      simulateInboundReply,
-      simulateIncomingCall,
       dismissLiveCall,
       answerLiveCall,
       recordCallOutcome,
@@ -1495,17 +1591,23 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
       deleteTask,
       decideApproval,
       toggleAgentEnabled,
-      triggerAgentDemoRun,
       updateIntegration,
       updateSettings,
+      runDiscoverySimulation,
+      simulateInboundReply,
+      simulateIncomingCall,
+      triggerAgentDemoRun,
     }),
     [
       state,
       nav,
+      appMode,
+      localPrefs,
       toasts,
       liveCallId,
       globalSearch,
       navigate,
+      updateLocalPrefs,
       pushToast,
       dismissToast,
       resetDemoData,
@@ -1514,19 +1616,20 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
       createCampaign,
       updateCampaignStatus,
       updateCampaign,
-      saveWorkflow,
+      saveWorkflowDraft,
+      publishWorkflowVersion,
+      updateWorkflowStatus,
       recordWorkflowExecution,
       addCompany,
+      addIndividualContact,
       addProductMatch,
       enrollCompanyInCampaign,
+      enrollIndividualInCampaign,
       updateEnrollmentStage,
       addCompanyNote,
       toggleDoNotContact,
-      runDiscoverySimulation,
       addAudience,
       sendMessage,
-      simulateInboundReply,
-      simulateIncomingCall,
       dismissLiveCall,
       answerLiveCall,
       recordCallOutcome,
@@ -1537,9 +1640,12 @@ export function SalesEngineProvider({ children }: { children: React.ReactNode })
       deleteTask,
       decideApproval,
       toggleAgentEnabled,
-      triggerAgentDemoRun,
       updateIntegration,
       updateSettings,
+      runDiscoverySimulation,
+      simulateInboundReply,
+      simulateIncomingCall,
+      triggerAgentDemoRun,
     ]
   );
 
@@ -1552,5 +1658,5 @@ export function useSalesEngine(): SalesEngineContextValue {
   return ctx;
 }
 
-// Helper export for re-using default weights safely in components
 export type { Agent };
+export { DEFAULT_CURRENCY };

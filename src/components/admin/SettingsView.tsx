@@ -11,7 +11,7 @@ import {
 } from '../ui/Primitives';
 
 export function SettingsView() {
-  const { state, updateSettings, resetDemoData } = useSalesEngine();
+  const { state, appMode, repositorySource, updateSettings, resetDemoData } = useSalesEngine();
   const [workspaceName, setWorkspaceName] = useState(state.settings.workspaceName);
   const [ownerName, setOwnerName] = useState(state.settings.ownerName);
   const [ownerEmail, setOwnerEmail] = useState(state.settings.ownerEmail);
@@ -150,6 +150,59 @@ export function SettingsView() {
         </div>
       </Surface>
 
+      <Surface
+        title="فضای کاری و واحدهای کسب‌وکار (Workspace & Business Units)"
+        subtitle="ساختار تفکیک برندها و عملیات فروش در نسخه داده‌های Backend-Ready"
+      >
+        <div className="space-y-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="p-3 bg-[#0e131a] border border-[#1f2a38] rounded-md">
+              <div className="text-[11px] text-slate-500">فضای کاری فعال</div>
+              <div className="text-slate-100 font-medium mt-1">
+                {state.workspaces[0]?.name ?? state.settings.workspaceName}
+              </div>
+              {state.workspaces[0] && (
+                <div className="text-[11px] text-slate-400 mt-0.5 ltr text-right font-mono">
+                  {state.workspaces[0].slug} · {state.workspaces[0].defaultCurrency}
+                </div>
+              )}
+            </div>
+            <div className="p-3 bg-[#0e131a] border border-[#1f2a38] rounded-md">
+              <div className="text-[11px] text-slate-500">حالت اجرا (Application Mode)</div>
+              <div className="text-slate-100 font-medium mt-1 ltr text-right font-mono">
+                {appMode}
+              </div>
+              <div className="text-[11px] text-slate-400 mt-0.5">
+                {appMode === 'demo' ? 'شبیه‌سازی‌های دمو فعال هستند' : 'عملیات شبیه‌سازی غیرفعال است'}
+              </div>
+            </div>
+            <div className="p-3 bg-[#0e131a] border border-[#1f2a38] rounded-md">
+              <div className="text-[11px] text-slate-500">منبع Repository</div>
+              <div className="text-slate-100 font-medium mt-1 ltr text-right font-mono">
+                {repositorySource}
+              </div>
+              <div className="text-[11px] text-slate-400 mt-0.5">
+                نسخه شما: <span className="tabular-nums font-mono">v{state.schemaVersion}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="divide-y divide-[#1f2a38] border border-[#1f2a38] rounded-md">
+            {state.businessUnits.map((bu) => (
+              <div key={bu.id} className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-slate-100 font-medium">{bu.name}</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5 truncate">{bu.description}</div>
+                </div>
+                <div className="text-[11px] text-slate-400 ltr font-mono shrink-0">
+                  {bu.defaultCurrency}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </Surface>
+
       <Surface title="مدیریت داده‌های دمو (ذخیره‌سازی محلی)">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs">
           <p className="text-slate-400 leading-relaxed">
@@ -158,6 +211,7 @@ export function SettingsView() {
           </p>
           <Button
             variant="danger"
+            disabled={appMode !== 'demo'}
             icon={<RotateCcw className="w-4 h-4" />}
             onClick={() => setConfirmReset(true)}
           >

@@ -14,12 +14,14 @@ import { PhoneIncoming, PhoneMissed, Plus, ArrowLeft } from 'lucide-react';
 import {
   computeDashboardKPIs,
   computeFunnelCounts,
+  getPrimaryCampaignDid,
   revenueByCampaign,
   revenueByProduct,
 } from '../../domain/logic';
 import {
-  formatCurrency,
   formatDateTimeFa,
+  formatMoney,
+  formatMoneyByCurrency,
   formatNumber,
   formatPercent,
   labelForCampaignStatus,
@@ -38,6 +40,7 @@ import {
 export function DashboardView() {
   const {
     state,
+    appMode,
     navigate,
     simulateIncomingCall,
     decideApproval,
@@ -170,15 +173,23 @@ export function DashboardView() {
         />
         <MetricCard
           label="درآمد کمپین‌ها (برنده)"
-          value={formatCurrency(kpis.campaignRevenue)}
+          value={
+            kpis.campaignRevenue
+              ? formatMoney(kpis.campaignRevenue)
+              : formatMoneyByCurrency(kpis.campaignRevenueByCurrency.byCurrency)
+          }
           hint={`${formatNumber(kpis.wonDeals)} معامله موفق`}
           tone="info"
           onClick={() => navigate({ page: 'pipeline' })}
         />
         <MetricCard
           label="هزینه هر تماس واجد شرایط"
-          value={kpis.costPerQualifiedCall === null ? 'N/A' : formatCurrency(kpis.costPerQualifiedCall)}
-          hint={`کل هزینه: ${formatCurrency(kpis.totalCampaignCost)}`}
+          value={kpis.costPerQualifiedCall === null ? 'N/A' : formatMoney(kpis.costPerQualifiedCall)}
+          hint={`کل هزینه: ${
+            kpis.totalCampaignCost
+              ? formatMoney(kpis.totalCampaignCost)
+              : formatMoneyByCurrency(kpis.totalCampaignCostByCurrency.byCurrency)
+          }`}
           onClick={() => navigate({ page: 'analytics' })}
         />
         <MetricCard
@@ -191,7 +202,11 @@ export function DashboardView() {
         <MetricCard
           label="فرصت‌های باز پایپ‌لاین"
           value={formatNumber(kpis.activeOpportunities)}
-          hint={`ارزش: ${formatCurrency(kpis.pipelineValue)}`}
+          hint={`ارزش: ${
+            kpis.pipelineValue
+              ? formatMoney(kpis.pipelineValue)
+              : formatMoneyByCurrency(kpis.pipelineValueByCurrency.byCurrency)
+          }`}
           onClick={() => navigate({ page: 'pipeline' })}
         />
       </div>
@@ -301,6 +316,7 @@ export function DashboardView() {
               <Button
                 size="sm"
                 variant="secondary"
+                disabled={appMode !== 'demo'}
                 icon={<PhoneIncoming className="w-3.5 h-3.5 text-emerald-400" />}
                 onClick={() => simulateIncomingCall({ missed: false })}
               >
@@ -309,6 +325,7 @@ export function DashboardView() {
               <Button
                 size="sm"
                 variant="ghost"
+                disabled={appMode !== 'demo'}
                 aria-label="شبیه‌سازی تماس ازدست‌رفته"
                 icon={<PhoneMissed className="w-3.5 h-3.5 text-rose-400" />}
                 onClick={() => simulateIncomingCall({ missed: true })}
@@ -329,13 +346,14 @@ export function DashboardView() {
           ) : (
             <ul className="divide-y divide-[#1f2a38]">
               {recentCalls.map((call) => {
-                const comp = state.companies.find((c) => c.id === call.companyId);
-                const camp = state.campaigns.find((c) => c.id === call.campaignId);
+                const comp = call.companyId ? state.companies.find((c) => c.id === call.companyId) : undefined;
+                const contact = call.contactId ? state.contacts.find((ct) => ct.id === call.contactId) : undefined;
+                const camp = call.campaignId ? state.campaigns.find((c) => c.id === call.campaignId) : undefined;
                 return (
                   <li key={call.id} className="px-4 py-3 hover:bg-[#151c27] transition-colors">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-medium text-slate-100 truncate">
-                        {comp?.name ?? 'تماس ناشناس'}
+                        {comp?.name ?? contact?.name ?? 'تماس ناشناس'}
                       </span>
                       <StatusBadge
                         label={
@@ -355,7 +373,7 @@ export function DashboardView() {
                       />
                     </div>
                     <div className="flex items-center justify-between gap-2 mt-1 text-[11px] text-slate-500">
-                      <span className="ltr font-mono">{call.callerNumber}</span>
+                      <span className="ltr font-mono">{call.sourceNumber}</span>
                       <span className="truncate max-w-[160px]">
                         {camp?.name ?? 'انتساب نامشخص'}
                       </span>
@@ -434,7 +452,9 @@ export function DashboardView() {
                   tickFormatter={(v: number) => `${Math.round(v / 1_000_000)}M`}
                 />
                 <Tooltip
-                  formatter={(v: unknown) => formatCurrency(Number(v))}
+                  formatter={(v: unknown, _name: unknown, item: { payload?: { currency?: string } }) =>
+                    formatMoney({ amount: Number(v), currency: item?.payload?.currency ?? 'IRR' })
+                  }
                   contentStyle={{
                     backgroundColor: '#121821',
                     borderColor: '#2b394b',
@@ -492,13 +512,19 @@ export function DashboardView() {
                         tone={camp.status === 'active' ? 'success' : camp.status === 'paused' ? 'warning' : 'neutral'}
                       />
                     </td>
-                    <td className="py-3 px-4 ltr font-mono text-slate-300 text-right">{camp.dedicatedDid}</td>
+                    <td className="py-3 px-4 ltr font-mono text-slate-300 text-right">
+                      {getPrimaryCampaignDid(state, camp.id)}
+                    </td>
                     <td className="py-3 px-4 tabular-nums text-slate-200">{formatNumber(row.calls)}</td>
                     <td className="py-3 px-4 tabular-nums text-emerald-400 font-medium">{formatNumber(row.qualifiedCalls)}</td>
                     <td className="py-3 px-4 tabular-nums text-slate-300">
-                      {row.costPerQualifiedCall === null ? 'N/A' : formatCurrency(row.costPerQualifiedCall)}
+                      {row.costPerQualifiedCall === null ? 'N/A' : formatMoney(row.costPerQualifiedCall)}
                     </td>
-                    <td className="py-3 px-4 tabular-nums text-slate-100 font-medium">{formatCurrency(row.revenue)}</td>
+                    <td className="py-3 px-4 tabular-nums text-slate-100 font-medium">
+                      {row.revenueByCurrency.singleCurrencyTotal
+                        ? formatMoney(row.revenueByCurrency.singleCurrencyTotal)
+                        : formatMoneyByCurrency(row.revenueByCurrency.byCurrency)}
+                    </td>
                   </tr>
                 );
               })}

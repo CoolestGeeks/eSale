@@ -10,12 +10,15 @@ import {
 } from 'lucide-react';
 import type { Product, ProductReadiness, ProductType } from '../../domain/models';
 import {
-  formatCurrency,
   formatDateFa,
+  formatMoney,
   labelForCampaignStatus,
+  labelForCurrency,
   labelForProductType,
   labelForReadiness,
 } from '../../domain/formatters';
+import { getPrimaryCampaignDid } from '../../domain/logic';
+import { DEFAULT_CURRENCY, SUPPORTED_CURRENCIES } from '../../domain/money';
 import { useSalesEngine } from '../../state/store';
 import {
   Breadcrumb,
@@ -68,6 +71,7 @@ export function ProductsView() {
   if (selectedProduct) {
     const relatedCampaigns = state.campaigns.filter((c) => c.productId === selectedProduct.id);
     const productActivities = state.activities.filter((a) => a.productId === selectedProduct.id);
+    const bu = state.businessUnits.find((b) => b.id === selectedProduct.businessUnitId);
 
     return (
       <div className="space-y-5">
@@ -88,7 +92,7 @@ export function ProductsView() {
               />
             </div>
             <div className="flex items-center gap-2 text-xs text-slate-400 mt-1.5 flex-wrap">
-              <span>{selectedProduct.brand}</span>
+              <span>{bu?.name ?? selectedProduct.brand}</span>
               <span aria-hidden="true">·</span>
               <span>{labelForProductType(selectedProduct.type)}</span>
               <span aria-hidden="true">·</span>
@@ -179,7 +183,7 @@ export function ProductsView() {
               <div className="space-y-3 text-xs">
                 <div className="flex justify-between gap-2 pb-2 border-b border-[#1f2a38]">
                   <span className="text-slate-500">قیمت واحد پایه</span>
-                  <span className="text-slate-100 tabular-nums font-medium">{formatCurrency(selectedProduct.unitPrice)}</span>
+                  <span className="text-slate-100 tabular-nums font-medium">{formatMoney(selectedProduct.unitPrice)}</span>
                 </div>
                 <div className="flex justify-between gap-2 pb-2 border-b border-[#1f2a38]">
                   <span className="text-slate-500">تعداد سؤالات پرتکرار</span>
@@ -417,7 +421,9 @@ export function ProductsView() {
                       <td className="py-3 px-4">
                         <StatusBadge label={labelForCampaignStatus(c.status)} tone={c.status === 'active' ? 'success' : 'neutral'} />
                       </td>
-                      <td className="py-3 px-4 ltr font-mono text-right text-slate-300">{c.dedicatedDid}</td>
+                      <td className="py-3 px-4 ltr font-mono text-right text-slate-300">
+                        {getPrimaryCampaignDid(state, c.id)}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -552,7 +558,7 @@ export function ProductsView() {
 
                 <div className="pt-3 border-t border-[#1f2a38] flex items-center justify-between gap-2 text-xs">
                   <div className="text-slate-400 tabular-nums">
-                    {formatCurrency(product.unitPrice)} · {campCount} کمپین
+                    {formatMoney(product.unitPrice)} · {campCount} کمپین
                   </div>
                   <button
                     type="button"
@@ -588,7 +594,7 @@ export function ProductsView() {
                     <td className="py-3 px-4">
                       <StatusBadge label={labelForReadiness(p.readiness)} tone={readinessTone(p.readiness)} />
                     </td>
-                    <td className="py-3 px-4 tabular-nums text-slate-200">{formatCurrency(p.unitPrice)}</td>
+                    <td className="py-3 px-4 tabular-nums text-slate-200">{formatMoney(p.unitPrice)}</td>
                     <td className="py-3 px-4 tabular-nums text-slate-300">
                       {state.campaigns.filter((c) => c.productId === p.id).length}
                     </td>
@@ -633,12 +639,18 @@ function ProductFormModal({
   onClose: () => void;
   onSave: (p: Product) => void;
 }) {
+  const { state } = useSalesEngine();
+  const defaultWorkspaceId = state.workspaces[0]?.id ?? 'ws-jeyhani';
+  const defaultBuId = state.businessUnits[0]?.id ?? 'bu-software';
+
   const [name, setName] = useState(initial?.name ?? '');
   const [brand, setBrand] = useState(initial?.brand ?? '');
+  const [businessUnitId, setBusinessUnitId] = useState(initial?.businessUnitId ?? defaultBuId);
   const [category, setCategory] = useState(initial?.category ?? '');
   const [type, setType] = useState<ProductType>(initial?.type ?? 'software');
   const [readiness, setReadiness] = useState<ProductReadiness>(initial?.readiness ?? 'draft');
-  const [unitPrice, setUnitPrice] = useState(String(initial?.unitPrice ?? 15000000));
+  const [unitPriceAmount, setUnitPriceAmount] = useState(String(initial?.unitPrice.amount ?? 15000000));
+  const [currency, setCurrency] = useState(initial?.unitPrice.currency ?? DEFAULT_CURRENCY);
   const [description, setDescription] = useState(initial?.description ?? '');
   const [featuresText, setFeaturesText] = useState(initial?.features.join('\n') ?? '');
   const [benefitsText, setBenefitsText] = useState(initial?.benefits.join('\n') ?? '');
@@ -649,17 +661,19 @@ function ProductFormModal({
     if (open) {
       setName(initial?.name ?? '');
       setBrand(initial?.brand ?? '');
+      setBusinessUnitId(initial?.businessUnitId ?? defaultBuId);
       setCategory(initial?.category ?? '');
       setType(initial?.type ?? 'software');
       setReadiness(initial?.readiness ?? 'draft');
-      setUnitPrice(String(initial?.unitPrice ?? 15000000));
+      setUnitPriceAmount(String(initial?.unitPrice.amount ?? 15000000));
+      setCurrency(initial?.unitPrice.currency ?? DEFAULT_CURRENCY);
       setDescription(initial?.description ?? '');
       setFeaturesText(initial?.features.join('\n') ?? '');
       setBenefitsText(initial?.benefits.join('\n') ?? '');
       setPaymentTerms(initial?.paymentTerms ?? 'پرداخت نقدی یا سالانه');
       setError('');
     }
-  }, [open, initial]);
+  }, [open, initial, defaultBuId]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -671,12 +685,16 @@ function ProductFormModal({
       setError('توضیحات محصول الزامی است.');
       return;
     }
-    const priceNum = Number(unitPrice) || 0;
+    const priceNum = Number(unitPriceAmount) || 0;
+    const selectedBu = state.businessUnits.find((b) => b.id === businessUnitId);
     const now = new Date().toISOString();
+    const money = { amount: priceNum, currency };
     const product: Product = {
       id: initial?.id ?? `prod-${Date.now().toString(36)}`,
+      workspaceId: initial?.workspaceId ?? selectedBu?.workspaceId ?? defaultWorkspaceId,
+      businessUnitId,
       name: name.trim(),
-      brand: brand.trim() || 'برند دمو',
+      brand: brand.trim() || selectedBu?.name || 'برند دمو',
       category: category.trim() || 'عمومی',
       type,
       readiness,
@@ -684,9 +702,8 @@ function ProductFormModal({
       features: featuresText.split('\n').map((s) => s.trim()).filter(Boolean),
       benefits: benefitsText.split('\n').map((s) => s.trim()).filter(Boolean),
       useCases: initial?.useCases ?? [],
-      priceRangeLabel: initial?.priceRangeLabel ?? `${priceNum.toLocaleString('fa-IR')} تومان`,
-      unitPrice: priceNum,
-      currency: 'تومان',
+      priceRangeLabel: initial?.priceRangeLabel ?? formatMoney(money),
+      unitPrice: money,
       paymentTerms: paymentTerms.trim(),
       minOrder: initial?.minOrder ?? '۱ واحد',
       allowedDiscounts: initial?.allowedDiscounts ?? 'تا ۱۰٪ با تأیید مدیر فروش',
@@ -740,11 +757,29 @@ function ProductFormModal({
               <option value="archived">آرشیوشده</option>
             </select>
           </FormField>
+          <FormField label="واحد کسب‌وکار (Business Unit)" htmlFor="prod-bu">
+            <select id="prod-bu" className={selectClass} value={businessUnitId} onChange={(e) => setBusinessUnitId(e.target.value)}>
+              {state.businessUnits.map((bu) => (
+                <option key={bu.id} value={bu.id}>
+                  {bu.name}
+                </option>
+              ))}
+            </select>
+          </FormField>
           <FormField label="دسته‌بندی" htmlFor="prod-cat">
             <input id="prod-cat" className={inputClass} value={category} onChange={(e) => setCategory(e.target.value)} placeholder="مثال: صنایع‌دستی / SaaS" />
           </FormField>
-          <FormField label="قیمت پایه (تومان)" htmlFor="prod-price">
-            <input id="prod-price" type="number" className={`${inputClass} ltr text-right`} value={unitPrice} onChange={(e) => setUnitPrice(e.target.value)} />
+          <FormField label="قیمت پایه" htmlFor="prod-price">
+            <input id="prod-price" type="number" className={`${inputClass} ltr text-right`} value={unitPriceAmount} onChange={(e) => setUnitPriceAmount(e.target.value)} />
+          </FormField>
+          <FormField label="ارز (ISO 4217)" htmlFor="prod-currency">
+            <select id="prod-currency" className={selectClass} value={currency} onChange={(e) => setCurrency(e.target.value)}>
+              {SUPPORTED_CURRENCIES.map((code) => (
+                <option key={code} value={code}>
+                  {labelForCurrency(code)}
+                </option>
+              ))}
+            </select>
           </FormField>
         </div>
 

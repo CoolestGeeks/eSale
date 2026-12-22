@@ -11,9 +11,12 @@ import {
 import {
   computeDashboardKPIs,
   computeFunnelCounts,
+  getCampaignTrackingNumbers,
+  getPrimaryCampaignDid,
 } from '../../domain/logic';
 import {
-  formatCurrency,
+  formatMoney,
+  formatMoneyByCurrency,
   formatNumber,
   labelForCampaignStatus,
   labelForFunnelStage,
@@ -37,11 +40,13 @@ export function CampaignsView() {
   const {
     state,
     nav,
+    appMode,
     navigate,
     updateCampaignStatus,
     runDiscoverySimulation,
     simulateIncomingCall,
     enrollCompanyInCampaign,
+    enrollIndividualInCampaign,
     updateEnrollmentStage,
   } = useSalesEngine();
 
@@ -51,6 +56,7 @@ export function CampaignsView() {
   const [wizardOpen, setWizardOpen] = useState(Boolean(nav.openWizardForProductId));
   const [detailTab, setDetailTab] = useState(nav.campaignDetailTab || 'overview');
   const [enrollCompanyId, setEnrollCompanyId] = useState(state.companies[0]?.id ?? '');
+  const [enrollIndividualId, setEnrollIndividualId] = useState('');
 
   useEffect(() => {
     if (nav.openWizardForProductId) {
@@ -102,14 +108,28 @@ export function CampaignsView() {
 
   if (selectedCampaign) {
     const product = state.products.find((p) => p.id === selectedCampaign.productId);
-    const workflow = state.workflows.find((w) => w.id === selectedCampaign.workflowId);
+    const bu = state.businessUnits.find((b) => b.id === selectedCampaign.businessUnitId);
+    const workflowDef = state.workflowDefinitions.find((w) => w.id === selectedCampaign.workflowId);
+    const trackingNumbers = getCampaignTrackingNumbers(state, selectedCampaign.id);
+    const primaryDid = getPrimaryCampaignDid(state, selectedCampaign.id);
     const enrollments = state.enrollments.filter((e) => e.campaignId === selectedCampaign.id);
     const kpis = computeDashboardKPIs(state, { campaignId: selectedCampaign.id });
     const funnel = computeFunnelCounts(state, selectedCampaign.id);
     const activities = state.activities.filter((a) => a.campaignId === selectedCampaign.id);
     const unenrolled = state.companies.filter(
-      (co) => !enrollments.some((e) => e.companyId === co.id)
+      (co) => !enrollments.some((e) => e.targetType === 'company' && e.companyId === co.id)
     );
+    const unenrolledIndividuals = state.contacts.filter(
+      (ct) =>
+        ct.companyId === null &&
+        !enrollments.some((e) => e.targetType === 'individual' && e.contactId === ct.id)
+    );
+    const revenueDisplay = kpis.campaignRevenue
+      ? formatMoney(kpis.campaignRevenue)
+      : formatMoneyByCurrency(kpis.campaignRevenueByCurrency.byCurrency);
+    const costDisplay = kpis.totalCampaignCost
+      ? formatMoney(kpis.totalCampaignCost)
+      : formatMoneyByCurrency(kpis.totalCampaignCostByCurrency.byCurrency);
 
     return (
       <div className="space-y-5">
@@ -130,11 +150,18 @@ export function CampaignsView() {
               />
             </div>
             <div className="flex items-center gap-2 text-xs text-slate-400 mt-1.5 flex-wrap">
+              <span>{bu?.name ?? ''}</span>
+              {bu && <span aria-hidden="true">·</span>}
               <span>{product?.name ?? 'محصول'}</span>
               <span aria-hidden="true">·</span>
               <span>{selectedCampaign.market}</span>
               <span aria-hidden="true">·</span>
-              <span className="ltr font-mono text-slate-300">{selectedCampaign.dedicatedDid}</span>
+              <span className="ltr font-mono text-slate-300">{primaryDid}</span>
+              {trackingNumbers.length > 1 && (
+                <span className="text-[11px] text-slate-500 tabular-nums">
+                  (+{trackingNumbers.length - 1} خط دیگر)
+                </span>
+              )}
             </div>
           </div>
 
@@ -150,6 +177,7 @@ export function CampaignsView() {
             <Button
               size="sm"
               variant="secondary"
+              disabled={appMode !== 'demo'}
               icon={<Compass className="w-3.5 h-3.5" />}
               onClick={() => runDiscoverySimulation(selectedCampaign.id)}
             >
@@ -158,6 +186,7 @@ export function CampaignsView() {
             <Button
               size="sm"
               variant="secondary"
+              disabled={appMode !== 'demo'}
               icon={<PhoneIncoming className="w-3.5 h-3.5 text-emerald-400" />}
               onClick={() => simulateIncomingCall({ campaignId: selectedCampaign.id, missed: false })}
             >
@@ -201,9 +230,9 @@ export function CampaignsView() {
               <MetricCard label="مخاطبان واردشده" value={formatNumber(enrollments.length)} />
               <MetricCard
                 label="هزینه هر تماس واجد شرایط"
-                value={kpis.costPerQualifiedCall === null ? 'N/A' : formatCurrency(kpis.costPerQualifiedCall)}
+                value={kpis.costPerQualifiedCall === null ? 'N/A' : formatMoney(kpis.costPerQualifiedCall)}
               />
-              <MetricCard label="درآمد ثبت‌شده" value={formatCurrency(kpis.campaignRevenue)} tone="info" />
+              <MetricCard label="درآمد ثبت‌شده" value={revenueDisplay} tone="info" />
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -264,13 +293,27 @@ export function CampaignsView() {
           </div>
         )}
 
-        {detailTab === 'workflow' && workflow && <WorkflowCanvas workflow={workflow} />}
+        {detailTab === 'workflow' && workflowDef && <WorkflowCanvas definition={workflowDef} />}
 
         {detailTab === 'offers' && (
           <Surface title="پیشنهاد فروش و دعوت به اقدام">
             <dl className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
               <div><dt className="text-slate-500 mb-1">عنوان پیشنهاد</dt><dd className="text-slate-100 font-medium">{selectedCampaign.offer.title}</dd></div>
-              <div><dt className="text-slate-500 mb-1">شماره تماس اختصاصی (DID)</dt><dd className="ltr font-mono text-right text-slate-100">{selectedCampaign.dedicatedDid}</dd></div>
+              <div>
+                <dt className="text-slate-500 mb-1">شماره‌های ردیابی تماس (DID)</dt>
+                <dd className="space-y-1">
+                  {trackingNumbers.length === 0 ? (
+                    <span className="text-slate-500">—</span>
+                  ) : (
+                    trackingNumbers.map((tn) => (
+                      <div key={tn.id} className="flex items-center gap-2">
+                        <span className="ltr font-mono text-slate-100">{tn.number}</span>
+                        <span className="text-slate-500">({tn.label})</span>
+                      </div>
+                    ))
+                  )}
+                </dd>
+              </div>
               <div className="md:col-span-2"><dt className="text-slate-500 mb-1">ارزش پیشنهادی</dt><dd className="text-slate-200">{selectedCampaign.offer.valueProposition}</dd></div>
               <div className="md:col-span-2"><dt className="text-slate-500 mb-1">دعوت به اقدام (CTA)</dt><dd className="text-slate-200">{selectedCampaign.offer.cta}</dd></div>
             </dl>
@@ -282,30 +325,62 @@ export function CampaignsView() {
             title="وضعیت مستقل مخاطبان در این کمپین"
             subtitle="هر شرکت بدون ایجاد رکورد تکراری می‌تواند در چند کمپین حضور مستقل داشته باشد."
             action={
-              unenrolled.length > 0 && (
-                <div className="flex items-center gap-2">
-                  <select
-                    aria-label="انتخاب شرکت برای ورود به کمپین"
-                    value={enrollCompanyId}
-                    onChange={(e) => setEnrollCompanyId(e.target.value)}
-                    className="bg-[#0b0f14] border border-[#243142] rounded px-2.5 py-1.5 text-xs text-slate-200"
-                  >
-                    {unenrolled.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.name}
-                      </option>
-                    ))}
-                  </select>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    onClick={() => {
-                      const target = unenrolled.find((u) => u.id === enrollCompanyId) ?? unenrolled[0];
-                      if (target) enrollCompanyInCampaign(selectedCampaign.id, target.id);
-                    }}
-                  >
-                    افزودن
-                  </Button>
+              (unenrolled.length > 0 || unenrolledIndividuals.length > 0) && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {unenrolled.length > 0 && (
+                    <>
+                      <select
+                        aria-label="انتخاب شرکت برای ورود به کمپین"
+                        value={enrollCompanyId}
+                        onChange={(e) => setEnrollCompanyId(e.target.value)}
+                        className="bg-[#0b0f14] border border-[#243142] rounded px-2.5 py-1.5 text-xs text-slate-200"
+                      >
+                        {unenrolled.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.name}
+                          </option>
+                        ))}
+                      </select>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                          const target = unenrolled.find((u) => u.id === enrollCompanyId) ?? unenrolled[0];
+                          if (target) enrollCompanyInCampaign(selectedCampaign.id, target.id);
+                        }}
+                      >
+                        افزودن شرکت
+                      </Button>
+                    </>
+                  )}
+                  {unenrolledIndividuals.length > 0 && (
+                    <>
+                      <select
+                        aria-label="انتخاب مشتری فردی برای ورود به کمپین"
+                        value={enrollIndividualId || unenrolledIndividuals[0].id}
+                        onChange={(e) => setEnrollIndividualId(e.target.value)}
+                        className="bg-[#0b0f14] border border-[#243142] rounded px-2.5 py-1.5 text-xs text-slate-200"
+                      >
+                        {unenrolledIndividuals.map((ct) => (
+                          <option key={ct.id} value={ct.id}>
+                            {ct.name} (B2C)
+                          </option>
+                        ))}
+                      </select>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          const target =
+                            unenrolledIndividuals.find((ct) => ct.id === enrollIndividualId) ??
+                            unenrolledIndividuals[0];
+                          if (target) enrollIndividualInCampaign(selectedCampaign.id, target.id);
+                        }}
+                      >
+                        افزودن فردی
+                      </Button>
+                    </>
+                  )}
                 </div>
               )
             }
@@ -319,7 +394,8 @@ export function CampaignsView() {
               <table className="w-full text-xs text-right">
                 <thead>
                   <tr className="border-b border-[#1f2a38] text-slate-400 bg-[#0e131a]">
-                    <th className="py-2.5 px-4 font-medium">شرکت</th>
+                    <th className="py-2.5 px-4 font-medium">مخاطب</th>
+                    <th className="py-2.5 px-4 font-medium">نوع</th>
                     <th className="py-2.5 px-4 font-medium">امتیاز تناسب</th>
                     <th className="py-2.5 px-4 font-medium">مرحله قیف</th>
                     <th className="py-2.5 px-4 font-medium">تلاش‌ها</th>
@@ -327,17 +403,35 @@ export function CampaignsView() {
                 </thead>
                 <tbody className="divide-y divide-[#1f2a38]">
                   {enrollments.map((enr) => {
-                    const comp = state.companies.find((c) => c.id === enr.companyId);
+                    const comp = enr.companyId
+                      ? state.companies.find((c) => c.id === enr.companyId)
+                      : null;
+                    const contact = enr.contactId
+                      ? state.contacts.find((ct) => ct.id === enr.contactId)
+                      : null;
+                    const isCompany = enr.targetType === 'company' && enr.companyId;
                     return (
                       <tr key={enr.id} className="hover:bg-[#151c27]">
                         <td className="py-3 px-4">
-                          <button
-                            type="button"
-                            onClick={() => navigate({ page: 'prospects', selectedCompanyId: enr.companyId })}
-                            className="text-blue-400 hover:underline font-medium cursor-pointer"
-                          >
-                            {comp?.name ?? enr.companyId}
-                          </button>
+                          {isCompany ? (
+                            <button
+                              type="button"
+                              onClick={() => navigate({ page: 'prospects', selectedCompanyId: enr.companyId })}
+                              className="text-blue-400 hover:underline font-medium cursor-pointer"
+                            >
+                              {comp?.name ?? enr.companyId}
+                            </button>
+                          ) : (
+                            <span className="text-slate-100 font-medium">
+                              {contact?.name ?? enr.contactId ?? 'نامشخص'}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4">
+                          <StatusBadge
+                            label={enr.targetType === 'individual' ? 'B2C فردی' : 'B2B شرکت'}
+                            tone={enr.targetType === 'individual' ? 'info' : 'neutral'}
+                          />
                         </td>
                         <td className="py-3 px-4 tabular-nums font-semibold text-emerald-400">{enr.fitScore}/100</td>
                         <td className="py-3 px-4">
@@ -382,7 +476,7 @@ export function CampaignsView() {
 
         {detailTab === 'analytics' && (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <MetricCard label="کل هزینه کمپین" value={formatCurrency(kpis.totalCampaignCost)} />
+            <MetricCard label="کل هزینه کمپین" value={costDisplay} />
             <MetricCard label="تماس‌های پاسخ داده شده" value={formatNumber(kpis.answeredCalls)} />
             <MetricCard
               label="نرخ تبدیل تماس به فروش"
@@ -411,7 +505,7 @@ export function CampaignsView() {
         {detailTab === 'settings' && (
           <Surface title="محدودیت‌ها و کنترل انسانی">
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-              <div><dt className="text-slate-500">سقف بودجه</dt><dd className="text-slate-200 tabular-nums mt-0.5">{formatCurrency(selectedCampaign.kpi.maxBudget)}</dd></div>
+              <div><dt className="text-slate-500">سقف بودجه</dt><dd className="text-slate-200 tabular-nums mt-0.5">{formatMoney(selectedCampaign.kpi.maxBudget)}</dd></div>
               <div><dt className="text-slate-500">حداکثر مخاطب در روز</dt><dd className="text-slate-200 tabular-nums mt-0.5">{selectedCampaign.kpi.maxContactsPerDay}</dd></div>
               <div><dt className="text-slate-500">حداکثر تلاش ارتباطی</dt><dd className="text-slate-200 tabular-nums mt-0.5">{selectedCampaign.kpi.maxAttempts}</dd></div>
               <div><dt className="text-slate-500">حداقل امتیاز صلاحیت</dt><dd className="text-slate-200 tabular-nums mt-0.5">{selectedCampaign.minQualifiedScore}/100</dd></div>
@@ -484,7 +578,7 @@ export function CampaignsView() {
                     <div className="text-xs text-slate-500 mt-1 flex items-center gap-1.5 flex-wrap">
                       <span>{product?.name}</span>
                       <span aria-hidden="true">·</span>
-                      <span className="ltr font-mono">{camp.dedicatedDid}</span>
+                      <span className="ltr font-mono">{getPrimaryCampaignDid(state, camp.id)}</span>
                     </div>
                   </div>
                   <StatusBadge
@@ -505,13 +599,15 @@ export function CampaignsView() {
                   <div>
                     <div className="text-slate-500">هزینه / تماس</div>
                     <div className="text-slate-200 tabular-nums mt-0.5 truncate">
-                      {kpis.costPerQualifiedCall === null ? 'N/A' : formatCurrency(kpis.costPerQualifiedCall)}
+                      {kpis.costPerQualifiedCall === null ? 'N/A' : formatMoney(kpis.costPerQualifiedCall)}
                     </div>
                   </div>
                   <div>
                     <div className="text-slate-500">درآمد</div>
                     <div className="text-slate-100 font-semibold tabular-nums mt-0.5 truncate">
-                      {formatCurrency(kpis.campaignRevenue)}
+                      {kpis.campaignRevenue
+                        ? formatMoney(kpis.campaignRevenue)
+                        : formatMoneyByCurrency(kpis.campaignRevenueByCurrency.byCurrency)}
                     </div>
                   </div>
                 </div>
@@ -563,7 +659,9 @@ export function CampaignsView() {
                     <td className="py-3 px-4">
                       <StatusBadge label={labelForCampaignStatus(c.status)} tone={c.status === 'active' ? 'success' : 'neutral'} />
                     </td>
-                    <td className="py-3 px-4 ltr font-mono text-right text-slate-300">{c.dedicatedDid}</td>
+                    <td className="py-3 px-4 ltr font-mono text-right text-slate-300">
+                      {getPrimaryCampaignDid(state, c.id)}
+                    </td>
                     <td className="py-3 px-4">
                       <button
                         type="button"

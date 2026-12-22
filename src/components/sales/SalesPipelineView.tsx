@@ -1,7 +1,18 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Plus } from 'lucide-react';
-import type { OpportunityStage } from '../../domain/models';
-import { formatCurrency, labelForOpportunityStage } from '../../domain/formatters';
+import type { OpportunityStage, TargetType } from '../../domain/models';
+import {
+  formatMoney,
+  formatMoneyByCurrency,
+  labelForCurrency,
+  labelForOpportunityStage,
+} from '../../domain/formatters';
+import {
+  createMoney,
+  DEFAULT_CURRENCY,
+  sumMoneyByCurrency,
+  SUPPORTED_CURRENCIES,
+} from '../../domain/money';
 import { useSalesEngine } from '../../state/store';
 import {
   Button,
@@ -27,30 +38,49 @@ export function SalesPipelineView() {
   const [dragOppId, setDragOppId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
 
+  const individuals = useMemo(
+    () => state.contacts.filter((ct) => ct.companyId === null),
+    [state.contacts]
+  );
+
   const [title, setTitle] = useState('');
+  const [targetType, setTargetType] = useState<TargetType>('company');
   const [companyId, setCompanyId] = useState(state.companies[0]?.id ?? '');
+  const [contactId, setContactId] = useState('');
   const [productId, setProductId] = useState(state.products[0]?.id ?? '');
   const [campaignId, setCampaignId] = useState(state.campaigns[0]?.id ?? '');
   const [value, setValue] = useState('35000000');
+  const [currency, setCurrency] = useState(DEFAULT_CURRENCY);
   const [nextAction, setNextAction] = useState('تماس اولیه معرفی پیشنهاد');
 
-  const wonTotal = state.opportunities
-    .filter((o) => o.stage === 'won')
-    .reduce((s, o) => s + o.value, 0);
-  const openTotal = state.opportunities
-    .filter((o) => o.stage !== 'won' && o.stage !== 'lost')
-    .reduce((s, o) => s + o.value, 0);
+  const wonSummary = sumMoneyByCurrency(
+    state.opportunities.filter((o) => o.stage === 'won').map((o) => o.value),
+    DEFAULT_CURRENCY
+  );
+  const openSummary = sumMoneyByCurrency(
+    state.opportunities
+      .filter((o) => o.stage !== 'won' && o.stage !== 'lost')
+      .map((o) => o.value),
+    DEFAULT_CURRENCY
+  );
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !companyId) return;
+    if (!title.trim() || !productId) return;
+    if (targetType === 'company' && !companyId) return;
+    const resolvedContactId =
+      targetType === 'individual' ? contactId || individuals[0]?.id || '' : null;
+    if (targetType === 'individual' && !resolvedContactId) return;
+
     createOpportunity({
       title: title.trim(),
-      companyId,
+      targetType,
+      companyId: targetType === 'company' ? companyId : null,
+      contactId: targetType === 'individual' ? resolvedContactId : null,
       productId,
-      campaignId: campaignId || undefined,
+      campaignId: campaignId || null,
       stage: 'new_opportunity',
-      value: Number(value) || 0,
+      value: createMoney(Number(value) || 0, currency),
       probability: 20,
       expectedCloseDate: new Date(Date.now() + 21 * 86400_000).toISOString().slice(0, 10),
       assignedUser: state.settings.ownerName,
@@ -67,7 +97,14 @@ export function SalesPipelineView() {
         <div>
           <h1 className="text-xl font-semibold text-slate-100">پایپ‌لاین فروش (Sales Pipeline)</h1>
           <p className="text-xs text-slate-400 mt-1 tabular-nums">
-            کاملاً مجزا از قیف بازاریابی · ارزش فرصت‌های باز: <span className="text-sky-400 font-medium">{formatCurrency(openTotal)}</span> · فروش قطعی (Won): <span className="text-emerald-400 font-medium">{formatCurrency(wonTotal)}</span>
+            کاملاً مجزا از قیف بازاریابی · ارزش فرصت‌های باز:{' '}
+            <span className="text-sky-400 font-medium">
+              {formatMoneyByCurrency(openSummary.byCurrency)}
+            </span>{' '}
+            · فروش قطعی (Won):{' '}
+            <span className="text-emerald-400 font-medium">
+              {formatMoneyByCurrency(wonSummary.byCurrency)}
+            </span>
           </p>
         </div>
         <Button variant="primary" icon={<Plus className="w-4 h-4" />} onClick={() => setCreateOpen(true)}>
@@ -80,7 +117,7 @@ export function SalesPipelineView() {
         <div className="flex gap-3 min-w-max">
           {STAGES.map((stage) => {
             const items = state.opportunities.filter((o) => o.stage === stage);
-            const sum = items.reduce((s, o) => s + o.value, 0);
+            const sumSummary = sumMoneyByCurrency(items.map((o) => o.value), DEFAULT_CURRENCY);
             const headerTone =
               stage === 'won'
                 ? 'text-emerald-400'
@@ -107,7 +144,7 @@ export function SalesPipelineView() {
                     <span className="text-[11px] text-slate-500 tabular-nums">{items.length}</span>
                   </div>
                   <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                    {formatCurrency(sum)}
+                    {formatMoneyByCurrency(sumSummary.byCurrency)}
                   </div>
                 </header>
 
@@ -118,9 +155,16 @@ export function SalesPipelineView() {
                     </div>
                   ) : (
                     items.map((opp) => {
-                      const comp = state.companies.find((c) => c.id === opp.companyId);
+                      const comp = opp.companyId
+                        ? state.companies.find((c) => c.id === opp.companyId)
+                        : null;
+                      const contact = opp.contactId
+                        ? state.contacts.find((ct) => ct.id === opp.contactId)
+                        : null;
                       const prod = state.products.find((p) => p.id === opp.productId);
-                      const camp = state.campaigns.find((c) => c.id === opp.campaignId);
+                      const camp = opp.campaignId
+                        ? state.campaigns.find((c) => c.id === opp.campaignId)
+                        : null;
                       return (
                         <article
                           key={opp.id}
@@ -132,19 +176,25 @@ export function SalesPipelineView() {
                             {opp.title}
                           </div>
                           <div className="text-[11px] text-slate-400 space-y-0.5">
-                            <button
-                              type="button"
-                              onClick={() => comp && navigate({ page: 'prospects', selectedCompanyId: comp.id })}
-                              className="text-blue-400 hover:underline block text-right cursor-pointer truncate max-w-full"
-                            >
-                              {comp?.name ?? 'شرکت'}
-                            </button>
+                            {comp ? (
+                              <button
+                                type="button"
+                                onClick={() => navigate({ page: 'prospects', selectedCompanyId: comp.id })}
+                                className="text-blue-400 hover:underline block text-right cursor-pointer truncate max-w-full"
+                              >
+                                {comp.name}
+                              </button>
+                            ) : (
+                              <div className="text-sky-300 truncate">
+                                {contact?.name ?? 'مشتری فردی (B2C)'}
+                              </div>
+                            )}
                             <div className="truncate">{prod?.name}</div>
                             {camp && <div className="text-slate-500 truncate">منبع: {camp.name}</div>}
                           </div>
                           <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-[#1f2a38]">
                             <span className="font-semibold text-emerald-400 tabular-nums">
-                              {formatCurrency(opp.value)}
+                              {formatMoney(opp.value)}
                             </span>
                             <span className="text-slate-500">{opp.assignedUser}</span>
                           </div>
@@ -180,11 +230,27 @@ export function SalesPipelineView() {
             <input className={inputClass} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="مثال: قرارداد سالانه رسانا — فروشگاه ..." />
           </FormField>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            <FormField label="شرکت">
-              <select className={selectClass} value={companyId} onChange={(e) => setCompanyId(e.target.value)}>
-                {state.companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            <FormField label="نوع مخاطب">
+              <select className={selectClass} value={targetType} onChange={(e) => setTargetType(e.target.value as TargetType)}>
+                <option value="company">شرکت (B2B)</option>
+                <option value="individual" disabled={individuals.length === 0}>
+                  مشتری فردی (B2C)
+                </option>
               </select>
             </FormField>
+            {targetType === 'company' ? (
+              <FormField label="شرکت">
+                <select className={selectClass} value={companyId} onChange={(e) => setCompanyId(e.target.value)}>
+                  {state.companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+              </FormField>
+            ) : (
+              <FormField label="مشتری فردی">
+                <select className={selectClass} value={contactId || individuals[0]?.id || ''} onChange={(e) => setContactId(e.target.value)}>
+                  {individuals.map((ct) => <option key={ct.id} value={ct.id}>{ct.name}</option>)}
+                </select>
+              </FormField>
+            )}
             <FormField label="محصول">
               <select className={selectClass} value={productId} onChange={(e) => setProductId(e.target.value)}>
                 {state.products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -196,8 +262,17 @@ export function SalesPipelineView() {
                 {state.campaigns.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             </FormField>
-            <FormField label="ارزش تخمینی (تومان)">
+            <FormField label="ارزش تخمینی">
               <input type="number" className={`${inputClass} ltr text-right`} value={value} onChange={(e) => setValue(e.target.value)} />
+            </FormField>
+            <FormField label="ارز (ISO 4217)">
+              <select className={selectClass} value={currency} onChange={(e) => setCurrency(e.target.value)}>
+                {SUPPORTED_CURRENCIES.map((code) => (
+                  <option key={code} value={code}>
+                    {labelForCurrency(code)}
+                  </option>
+                ))}
+              </select>
             </FormField>
           </div>
           <FormField label="اقدام بعدی">

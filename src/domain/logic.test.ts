@@ -7,6 +7,8 @@ import {
   computeDashboardKPIs,
   createDefaultNodeConfig,
   determineQualificationStatus,
+  getPrimaryCampaignDid,
+  getWorkflowVersionForEditing,
   normalizeDomain,
   normalizePhone,
   safeDivide,
@@ -86,7 +88,8 @@ test('attributeIncomingCall attributes by DID and never guesses unknown campaign
   const camp = state.campaigns[0];
   const contact = state.contacts.find((c) => c.companyId === state.companies[0].id)!;
 
-  const matched = attributeIncomingCall(state, contact.phone, camp.dedicatedDid);
+  const did = getPrimaryCampaignDid(state, camp.id);
+  const matched = attributeIncomingCall(state, contact.phone, did);
   assert.equal(matched.attributionStatus, 'attributed');
   assert.equal(matched.campaign?.id, camp.id);
   assert.equal(matched.contact?.id, contact.id);
@@ -109,7 +112,8 @@ test('findInvalidVariables flags unregistered template variables', () => {
 
 test('validateWorkflow detects missing start, disconnected nodes, and invalid variables', () => {
   const state = createSeedState();
-  const wf = state.workflows[0];
+  const wfDef = state.workflowDefinitions[0];
+  const wf = getWorkflowVersionForEditing(wfDef, state.workflowVersions)!;
   const initialErrors = validateWorkflow(wf).filter((i) => i.severity === 'error');
   assert.equal(initialErrors.length, 0);
 
@@ -142,5 +146,7 @@ test('dashboard KPIs reflect won opportunity revenue dynamically', () => {
   openOpp.stage = 'won';
   const after = computeDashboardKPIs(state);
   assert.equal(after.wonDeals, before.wonDeals + 1);
-  assert.equal(after.campaignRevenue, before.campaignRevenue + openOpp.value);
+  assert.ok(before.campaignRevenue && after.campaignRevenue);
+  assert.equal(after.campaignRevenue.currency, before.campaignRevenue.currency);
+  assert.equal(after.campaignRevenue.amount, before.campaignRevenue.amount + openOpp.value.amount);
 });

@@ -24,6 +24,8 @@ import {
   Flag,
   GitBranch,
   Handshake,
+  History,
+  Lock,
   MessageSquare,
   Pause,
   Play,
@@ -31,6 +33,7 @@ import {
   Redo2,
   Save,
   Search,
+  Send,
   ShieldAlert,
   SlidersHorizontal,
   Trash2,
@@ -39,25 +42,39 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ConditionOperator,
   ExecutionStatus,
+  JsonSchemaObject,
   NodeExecution,
-  Workflow,
+  WorkflowConditionRule,
+  WorkflowDefinition,
   WorkflowEdgeModel,
   WorkflowExecution,
   WorkflowNodeModel,
   WorkflowNodeType,
+  WorkflowVersion,
 } from '../../domain/models';
 import {
   createDefaultNodeConfig,
+  evaluateWorkflowCondition,
+  getPrimaryCampaignDid,
+  getWorkflowVersionForEditing,
+  getWorkflowVersionHistory,
   validateWorkflow,
   type WorkflowValidationIssue,
 } from '../../domain/logic';
+import { validateJsonSchemaObject } from '../../domain/validation';
 import {
   findInvalidVariables,
   VARIABLE_GROUP_LABELS,
   VARIABLE_REGISTRY,
 } from '../../domain/variables';
-import { formatDateTimeFa, labelForNodeType } from '../../domain/formatters';
+import {
+  formatConditionGroupSummary,
+  formatDateTimeFa,
+  formatJsonSchema,
+  labelForNodeType,
+} from '../../domain/formatters';
 import { useSalesEngine } from '../../state/store';
 import {
   Button,
@@ -201,15 +218,59 @@ function toFlowEdges(edges: WorkflowEdgeModel[]): Edge[] {
   }));
 }
 
-export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
-  const { state, saveWorkflow, recordWorkflowExecution, updateCampaignStatus, pushToast } =
-    useSalesEngine();
+export function WorkflowCanvas({ definition }: { definition: WorkflowDefinition }) {
+  const {
+    state,
+    appMode,
+    saveWorkflowDraft,
+    publishWorkflowVersion,
+    updateWorkflowStatus,
+    recordWorkflowExecution,
+    updateCampaignStatus,
+    pushToast,
+  } = useSalesEngine();
 
-  const [historyState, setHistoryState] = useState<{ entries: Workflow[]; index: number }>({
-    entries: [workflow],
-    index: 0,
+  const versionHistory = useMemo(
+    () => getWorkflowVersionHistory(state.workflowVersions, definition.id),
+    [state.workflowVersions, definition.id]
+  );
+
+  const editableVersion = useMemo(
+    () =>
+      getWorkflowVersionForEditing(definition, state.workflowVersions) ??
+      versionHistory[0],
+    [definition, state.workflowVersions, versionHistory]
+  );
+
+  const [viewingVersionId, setViewingVersionId] = useState<string>(
+    editableVersion?.id ?? ''
+  );
+
+  const viewingVersion: WorkflowVersion | undefined = useMemo(
+    () => versionHistory.find((v) => v.id === viewingVersionId) ?? editableVersion,
+    [versionHistory, viewingVersionId, editableVersion]
+  );
+
+  const isReadOnlySnapshot =
+    viewingVersion?.status === 'published' || viewingVersion?.status === 'archived';
+
+  const makeInitialDraft = (ver: WorkflowVersion | undefined) => ({
+    nodes: ver ? structuredClone(ver.nodes) : [],
+    edges: ver ? structuredClone(ver.edges) : [],
   });
-  const currentWf = historyState.entries[historyState.index] ?? workflow;
+
+  const [historyState, setHistoryState] = useState<{
+    entries: { nodes: WorkflowNodeModel[]; edges: WorkflowEdgeModel[] }[];
+    index: number;
+  }>(() => ({
+    entries: [makeInitialDraft(viewingVersion)],
+    index: 0,
+  }));
+
+  const currentGraph = historyState.entries[historyState.index] ?? {
+    nodes: viewingVersion?.nodes ?? [],
+    edges: viewingVersion?.edges ?? [],
+  };
   const simTimersRef = useRef<number[]>([]);
 
   const clearSimTimers = useCallback(() => {
@@ -217,14 +278,18 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
     simTimersRef.current = [];
   }, []);
 
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(workflow.nodes[0]?.id ?? null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
+    viewingVersion?.nodes[0]?.id ?? null
+  );
   const [configOpen, setConfigOpen] = useState(false);
   const [configTab, setConfigTab] = useState('general');
+  const [schemaDraft, setSchemaDraft] = useState('');
+  const [schemaError, setSchemaError] = useState('');
   const [validationIssues, setValidationIssues] = useState<WorkflowValidationIssue[] | null>(null);
   const [simCompanyId, setSimCompanyId] = useState(state.companies[0]?.id ?? '');
   const [simRunning, setSimRunning] = useState(false);
   const [activeExecution, setActiveExecution] = useState<WorkflowExecution | null>(
-    () => state.executions.find((e) => e.workflowId === workflow.id) ?? null
+    () => state.executions.find((e) => e.workflowDefinitionId === definition.id) ?? null
   );
   const [execStatusMap, setExecStatusMap] = useState<Record<string, ExecutionStatus>>({});
 
@@ -237,9 +302,9 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
   }, [validationIssues]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<CustomNodeData>>(
-    toFlowNodes(currentWf.nodes, execStatusMap, errorNodeIds)
+    toFlowNodes(currentGraph.nodes, execStatusMap, errorNodeIds)
   );
-  const [edges, setEdges, onEdgesChange] = useEdgesState(toFlowEdges(currentWf.edges));
+  const [edges, setEdges, onEdgesChange] = useEdgesState(toFlowEdges(currentGraph.edges));
 
   useEffect(() => {
     return () => {
@@ -248,32 +313,55 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
   }, [clearSimTimers]);
 
   useEffect(() => {
+    const target = getWorkflowVersionForEditing(definition, state.workflowVersions);
     clearSimTimers();
     setSimRunning(false);
-    setHistoryState({ entries: [workflow], index: 0 });
-    setSelectedNodeId(workflow.nodes[0]?.id ?? null);
+    setViewingVersionId(target?.id ?? '');
+    setHistoryState({ entries: [makeInitialDraft(target ?? undefined)], index: 0 });
+    setSelectedNodeId(target?.nodes[0]?.id ?? null);
     setValidationIssues(null);
     setExecStatusMap({});
-    setActiveExecution(state.executions.find((e) => e.workflowId === workflow.id) ?? null);
-  }, [workflow.id, clearSimTimers]);
+    setActiveExecution(
+      state.executions.find((e) => e.workflowDefinitionId === definition.id) ?? null
+    );
+  }, [definition.id, clearSimTimers]);
 
   useEffect(() => {
-    setNodes(toFlowNodes(currentWf.nodes, execStatusMap, errorNodeIds));
-    setEdges(toFlowEdges(currentWf.edges));
-  }, [currentWf, execStatusMap, errorNodeIds, setNodes, setEdges]);
+    if (!viewingVersion) return;
+    setHistoryState({ entries: [makeInitialDraft(viewingVersion)], index: 0 });
+    setSelectedNodeId((prev) =>
+      viewingVersion.nodes.some((n) => n.id === prev) ? prev : (viewingVersion.nodes[0]?.id ?? null)
+    );
+    setValidationIssues(null);
+  }, [viewingVersion?.id]);
 
-  const commitWorkflow = useCallback((next: Workflow) => {
-    setHistoryState((prev) => {
-      const merged = [...prev.entries.slice(0, prev.index + 1), next];
-      const capped = merged.length > 50 ? merged.slice(merged.length - 50) : merged;
-      return { entries: capped, index: capped.length - 1 };
-    });
-  }, []);
+  useEffect(() => {
+    setNodes(toFlowNodes(currentGraph.nodes, execStatusMap, errorNodeIds));
+    setEdges(toFlowEdges(currentGraph.edges));
+  }, [currentGraph, execStatusMap, errorNodeIds, setNodes, setEdges]);
+
+  const commitGraph = useCallback(
+    (next: { nodes: WorkflowNodeModel[]; edges: WorkflowEdgeModel[] }) => {
+      setHistoryState((prev) => {
+        const merged = [...prev.entries.slice(0, prev.index + 1), next];
+        const capped = merged.length > 50 ? merged.slice(merged.length - 50) : merged;
+        return { entries: capped, index: capped.length - 1 };
+      });
+    },
+    []
+  );
 
   const selectedNode = useMemo(
-    () => currentWf.nodes.find((n) => n.id === selectedNodeId) ?? null,
-    [currentWf.nodes, selectedNodeId]
+    () => currentGraph.nodes.find((n) => n.id === selectedNodeId) ?? null,
+    [currentGraph.nodes, selectedNodeId]
   );
+
+  useEffect(() => {
+    if (selectedNode) {
+      setSchemaDraft(formatJsonSchema(selectedNode.config.outputs.expectedSchema));
+      setSchemaError('');
+    }
+  }, [selectedNode?.id]);
 
   const onConnect = useCallback(
     (connection: Connection) => {
@@ -291,24 +379,24 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
               : undefined,
       };
       setEdges((eds) => addEdge(connection, eds));
-      commitWorkflow({ ...currentWf, edges: [...currentWf.edges, newEdge] });
+      commitGraph({ ...currentGraph, edges: [...currentGraph.edges, newEdge] });
     },
-    [commitWorkflow, currentWf, setEdges]
+    [commitGraph, currentGraph, setEdges]
   );
 
   const handleAddNode = (type: WorkflowNodeType) => {
     const meta = NODE_LIBRARY.find((n) => n.type === type) ?? NODE_LIBRARY[0];
-    const maxX = currentWf.nodes.reduce((m, n) => Math.max(m, n.position.x), 40);
+    const maxX = currentGraph.nodes.reduce((m, n) => Math.max(m, n.position.x), 40);
     const id = `n-${Date.now().toString(36)}`;
     const newNode: WorkflowNodeModel = {
       id,
       type,
       label: meta.label,
       subtitle: meta.desc,
-      position: { x: Math.min(maxX + 60, 1200), y: 80 + (currentWf.nodes.length % 4) * 90 },
+      position: { x: Math.min(maxX + 60, 1200), y: 80 + (currentGraph.nodes.length % 4) * 90 },
       config: createDefaultNodeConfig(type),
     };
-    commitWorkflow({ ...currentWf, nodes: [...currentWf.nodes, newNode] });
+    commitGraph({ ...currentGraph, nodes: [...currentGraph.nodes, newNode] });
     setSelectedNodeId(id);
     setConfigOpen(true);
     pushToast({ title: `گره «${meta.label}» به Canvas اضافه شد`, tone: 'info' });
@@ -316,24 +404,23 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
 
   const handleDeleteSelectedNode = () => {
     if (!selectedNodeId) return;
-    commitWorkflow({
-      ...currentWf,
-      nodes: currentWf.nodes.filter((n) => n.id !== selectedNodeId),
-      edges: currentWf.edges.filter((e) => e.source !== selectedNodeId && e.target !== selectedNodeId),
+    commitGraph({
+      nodes: currentGraph.nodes.filter((n) => n.id !== selectedNodeId),
+      edges: currentGraph.edges.filter((e) => e.source !== selectedNodeId && e.target !== selectedNodeId),
     });
     setSelectedNodeId(null);
   };
 
   const updateSelectedNode = (patch: Partial<WorkflowNodeModel>) => {
     if (!selectedNodeId) return;
-    commitWorkflow({
-      ...currentWf,
-      nodes: currentWf.nodes.map((n) => (n.id === selectedNodeId ? { ...n, ...patch } : n)),
+    commitGraph({
+      ...currentGraph,
+      nodes: currentGraph.nodes.map((n) => (n.id === selectedNodeId ? { ...n, ...patch } : n)),
     });
   };
 
   const handleValidate = () => {
-    const issues = validateWorkflow(currentWf);
+    const issues = validateWorkflow(currentGraph);
     setValidationIssues(issues);
     const errs = issues.filter((i) => i.severity === 'error').length;
     pushToast({
@@ -342,32 +429,73 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
     });
   };
 
+  const handleSaveDraft = () => {
+    const saved = saveWorkflowDraft(
+      definition.id,
+      currentGraph.nodes,
+      currentGraph.edges,
+      isReadOnlySnapshot ? `پیش‌نویس جدید از روی نسخه ${viewingVersion?.versionNumber ?? 1}` : undefined
+    );
+    if (saved) {
+      setViewingVersionId(saved.id);
+    }
+  };
+
+  const handlePublish = () => {
+    const draft = saveWorkflowDraft(definition.id, currentGraph.nodes, currentGraph.edges);
+    if (!draft) return;
+    const published = publishWorkflowVersion(definition.id, draft.id);
+    if (published) {
+      setViewingVersionId(published.id);
+    }
+  };
+
   const handleNodeDragStop = useCallback(
     (_: unknown, dragged: Node) => {
-      commitWorkflow({
-        ...currentWf,
-        nodes: currentWf.nodes.map((n) =>
+      commitGraph({
+        ...currentGraph,
+        nodes: currentGraph.nodes.map((n) =>
           n.id === dragged.id ? { ...n, position: dragged.position } : n
         ),
       });
     },
-    [commitWorkflow, currentWf]
+    [commitGraph, currentGraph]
   );
 
-  // Interactive Execution Simulator traversing edges from Start
+  // Interactive Execution Simulator traversing edges using structured condition rules (NO eval)
   const runSimulation = () => {
-    const startNode = currentWf.nodes.find((n) => n.type === 'start');
+    if (appMode !== 'demo') {
+      pushToast({
+        title: 'اجرای شبیه‌سازی در حالت Production مجاز نیست',
+        tone: 'error',
+      });
+      return;
+    }
+    const startNode = currentGraph.nodes.find((n) => n.type === 'start');
     if (!startNode) {
       pushToast({ title: 'گره شروع (Start) برای اجرا یافت نشد', tone: 'error' });
       return;
     }
     const company = state.companies.find((c) => c.id === simCompanyId) ?? state.companies[0];
-    const contact = state.contacts.find((ct) => ct.companyId === company?.id);
-    const campaign = state.campaigns.find((c) => c.id === workflow.campaignId);
+    const contact = company
+      ? state.contacts.find((ct) => ct.companyId === company.id) ?? null
+      : null;
+    const campaign = state.campaigns.find((c) => c.id === definition.campaignId);
     const match = state.productMatches.find(
-      (m) => m.companyId === company?.id && m.productId === campaign?.productId
+      (m) => m.targetType === 'company' && m.companyId === company?.id && m.productId === campaign?.productId
     );
     const fitScore = match?.fitScore ?? 82;
+    const simContext = {
+      prospect: {
+        fit_score: fitScore,
+        reply_received: fitScore >= 70,
+      },
+      company: {
+        name: company?.name ?? '',
+      },
+    };
+    const activeVersionId = viewingVersion?.id ?? definition.publishedVersionId ?? definition.draftVersionId ?? `${definition.id}-v1`;
+    const primaryDid = campaign ? getPrimaryCampaignDid(state, campaign.id) : 'N/A';
 
     clearSimTimers();
     setSimRunning(true);
@@ -380,12 +508,18 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
       const currentNode: WorkflowNodeModel = curr;
       visited.add(currentNode.id);
       ordered.push(currentNode);
-      const outEdges: WorkflowEdgeModel[] = currentWf.edges.filter((e) => e.source === currentNode.id);
+      const outEdges: WorkflowEdgeModel[] = currentGraph.edges.filter((e) => e.source === currentNode.id);
+      const conditionPass =
+        currentNode.type === 'condition'
+          ? currentNode.config.conditions.logic.rules.length > 0
+            ? evaluateWorkflowCondition(currentNode.config.conditions.logic, simContext)
+            : fitScore >= 70
+          : true;
       const chosenEdge: WorkflowEdgeModel | undefined =
         currentNode.type === 'condition'
-          ? outEdges.find((e) => e.sourceHandle === (fitScore >= 70 ? 'true' : 'false')) ?? outEdges[0]
+          ? outEdges.find((e) => e.sourceHandle === (conditionPass ? 'true' : 'false')) ?? outEdges[0]
           : outEdges[0];
-      curr = chosenEdge ? currentWf.nodes.find((n) => n.id === chosenEdge.target) : undefined;
+      curr = chosenEdge ? currentGraph.nodes.find((n) => n.id === chosenEdge.target) : undefined;
     }
 
     const steps: NodeExecution[] = [];
@@ -401,17 +535,21 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
 
         const innerId = window.setTimeout(() => {
           const now = new Date().toISOString();
+          const conditionPass =
+            node.type === 'condition' && node.config.conditions.logic.rules.length > 0
+              ? evaluateWorkflowCondition(node.config.conditions.logic, simContext)
+              : fitScore >= 70;
           const step: NodeExecution = {
             nodeId: node.id,
             nodeLabel: node.label,
             nodeType: node.type,
             status,
-            inputSnapshot: `company=${company?.name ?? '—'} · contact=${contact?.name ?? '—'} · fit_score=${fitScore}`,
+            inputSnapshot: `company=${company?.name ?? '—'} · contact=${contact?.name ?? '—'} · fit_score=${fitScore} · version=${viewingVersion?.versionNumber ?? 1}`,
             reasoningSummary:
               node.type === 'qualification'
                 ? `امتیاز تناسب ${fitScore}/100 محاسبه شد — ${fitScore >= 70 ? 'واجد شرایط ورود به کمپین' : 'نیاز به بررسی دستی'}.`
                 : node.type === 'condition'
-                  ? `بر اساس امتیاز ${fitScore} و سیگنال تماس، شاخه «${fitScore >= 70 ? 'بله / علاقه‌مند' : 'عدم پاسخ'}» انتخاب شد.`
+                  ? `ارزیابی شرط ساختاریافته (${formatConditionGroupSummary(node.config.conditions.logic)}) → شاخه «${conditionPass ? 'بله / علاقه‌مند' : 'عدم پاسخ'}».`
                   : node.type === 'human_review'
                     ? 'شبیه‌سازی پس از بررسی اولیه شواهد و تأیید موقت ادامه یافت.'
                     : node.type === 'sales_handoff'
@@ -421,7 +559,7 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
               node.type === 'qualification'
                 ? { fit_score: fitScore, status: fitScore >= 70 ? 'qualified' : 'review_required' }
                 : node.type === 'sales_handoff'
-                  ? { handoff: true, campaign_did: campaign?.dedicatedDid ?? 'N/A' }
+                  ? { handoff: true, campaign_did: primaryDid }
                   : { status: 'ok', node: node.type },
               null,
               2
@@ -434,7 +572,7 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
                 : undefined,
             selectedBranch:
               node.type === 'condition'
-                ? fitScore >= 70
+                ? conditionPass
                   ? 'بله / علاقه‌مند'
                   : 'عدم پاسخ'
                 : undefined,
@@ -447,10 +585,12 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
 
           const exec: WorkflowExecution = {
             id: `exec-sim-${Date.now().toString(36)}`,
-            workflowId: currentWf.id,
-            campaignId: currentWf.campaignId,
-            companyId: company?.id ?? '',
-            contactId: contact?.id,
+            workflowDefinitionId: definition.id,
+            workflowVersionId: activeVersionId,
+            campaignId: definition.campaignId,
+            targetType: 'company',
+            companyId: company?.id ?? null,
+            contactId: contact?.id ?? null,
             status: idx === ordered.length - 1 ? 'completed' : 'running',
             currentNodeId: node.id,
             steps: [...steps],
@@ -464,7 +604,7 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
             recordWorkflowExecution(exec);
             pushToast({
               title: 'اجرای آزمایشی Workflow تکمیل شد',
-              description: `${ordered.length} مرحله برای «${company?.name ?? 'مخاطب'}» شبیه‌سازی شد.`,
+              description: `${ordered.length} مرحله روی نسخه ${viewingVersion?.versionNumber ?? 1} برای «${company?.name ?? 'مخاطب'}» شبیه‌سازی شد.`,
               tone: 'success',
             });
           }
@@ -483,17 +623,40 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
     <div className="space-y-3">
       {/* Top Workflow Toolbar */}
       <div className="bg-[#121821] border border-[#1f2a38] rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex flex-wrap items-center gap-3 min-w-0">
           <div className="min-w-0">
-            <div className="text-sm font-semibold text-slate-100 truncate">{currentWf.name}</div>
+            <div className="text-sm font-semibold text-slate-100 truncate">{definition.name}</div>
             <div className="text-[11px] text-slate-500 tabular-nums">
-              نسخه {currentWf.version} · {currentWf.nodes.length} گره · {currentWf.edges.length} اتصال
+              نسخه {viewingVersion?.versionNumber ?? 1} · {currentGraph.nodes.length} گره · {currentGraph.edges.length} اتصال
             </div>
           </div>
           <StatusBadge
-            label={currentWf.status === 'active' ? 'فعال' : currentWf.status === 'paused' ? 'متوقف' : 'پیش‌نویس'}
-            tone={currentWf.status === 'active' ? 'success' : currentWf.status === 'paused' ? 'warning' : 'neutral'}
+            label={definition.status === 'active' ? 'فعال' : definition.status === 'paused' ? 'متوقف' : 'پیش‌نویس'}
+            tone={definition.status === 'active' ? 'success' : definition.status === 'paused' ? 'warning' : 'neutral'}
           />
+          {versionHistory.length > 0 && (
+            <div className="flex items-center gap-1.5 text-xs">
+              <History className="w-3.5 h-3.5 text-slate-400" />
+              <select
+                aria-label="تاریخچه نسخه‌های Workflow"
+                value={viewingVersion?.id ?? ''}
+                onChange={(e) => setViewingVersionId(e.target.value)}
+                className={`${selectClass} !w-auto !py-1 text-xs`}
+              >
+                {versionHistory.map((ver) => (
+                  <option key={ver.id} value={ver.id}>
+                    v{ver.versionNumber} — {ver.status === 'published' ? 'منتشرشده' : ver.status === 'draft' ? 'پیش‌نویس' : 'آرشیو'}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          {isReadOnlySnapshot && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-amber-300">
+              <Lock className="w-3 h-3" />
+              تغییرناپذیر (ذخیره یک پیش‌نویس جدید می‌سازد)
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -542,7 +705,7 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
           <Button
             size="sm"
             variant="success"
-            disabled={simRunning}
+            disabled={simRunning || appMode !== 'demo'}
             icon={<Play className="w-3.5 h-3.5" />}
             onClick={runSimulation}
           >
@@ -552,9 +715,17 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
             size="sm"
             variant="secondary"
             icon={<Save className="w-3.5 h-3.5" />}
-            onClick={() => saveWorkflow(currentWf)}
+            onClick={handleSaveDraft}
           >
-            ذخیره
+            ذخیره پیش‌نویس
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            icon={<Send className="w-3.5 h-3.5" />}
+            onClick={handlePublish}
+          >
+            انتشار نسخه
           </Button>
           <Button
             size="sm"
@@ -566,17 +737,15 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
           </Button>
           <Button
             size="sm"
-            variant="primary"
-            icon={currentWf.status === 'active' ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+            variant="secondary"
+            icon={definition.status === 'active' ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
             onClick={() => {
-              const nextStatus = currentWf.status === 'active' ? 'paused' : 'active';
-              const updated = { ...currentWf, status: nextStatus as Workflow['status'] };
-              commitWorkflow(updated);
-              saveWorkflow(updated);
-              updateCampaignStatus(currentWf.campaignId, nextStatus === 'active' ? 'active' : 'paused');
+              const nextStatus = definition.status === 'active' ? 'paused' : 'active';
+              updateWorkflowStatus(definition.id, nextStatus);
+              updateCampaignStatus(definition.campaignId, nextStatus === 'active' ? 'active' : 'paused');
             }}
           >
-            {currentWf.status === 'active' ? 'توقف' : 'فعال‌سازی'}
+            {definition.status === 'active' ? 'توقف' : 'فعال‌سازی'}
           </Button>
         </div>
       </div>
@@ -986,20 +1155,185 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
 
                 {configTab === 'conditions' && (
                   <div className="space-y-3">
-                    <FormField label="عبارت شرطی">
-                      <input
-                        className={`${inputClass} ltr text-right font-mono`}
-                        value={selectedNode.config.conditions.expression}
+                    <FormField label="ترکیب شروط (بدون eval)">
+                      <select
+                        className={selectClass}
+                        value={selectedNode.config.conditions.logic.combinator}
                         onChange={(e) =>
                           updateSelectedNode({
                             config: {
                               ...selectedNode.config,
-                              conditions: { ...selectedNode.config.conditions, expression: e.target.value },
+                              conditions: {
+                                ...selectedNode.config.conditions,
+                                logic: {
+                                  ...selectedNode.config.conditions.logic,
+                                  combinator: e.target.value as 'all' | 'any',
+                                },
+                              },
                             },
                           })
                         }
-                      />
+                      >
+                        <option value="all">همه شروط برقرار باشد (AND)</option>
+                        <option value="any">حداقل یکی برقرار باشد (OR)</option>
+                      </select>
                     </FormField>
+
+                    <div className="space-y-2">
+                      {selectedNode.config.conditions.logic.rules.map((rule, rIdx) => (
+                        <div key={rule.id} className="p-2.5 rounded border border-[#1f2a38] bg-[#0e131a] space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-slate-400">قاعده {rIdx + 1}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateSelectedNode({
+                                  config: {
+                                    ...selectedNode.config,
+                                    conditions: {
+                                      ...selectedNode.config.conditions,
+                                      logic: {
+                                        ...selectedNode.config.conditions.logic,
+                                        rules: selectedNode.config.conditions.logic.rules.filter(
+                                          (r) => r.id !== rule.id
+                                        ),
+                                      },
+                                    },
+                                  },
+                                })
+                              }
+                              className="text-[11px] text-rose-400 hover:underline cursor-pointer"
+                            >
+                              حذف
+                            </button>
+                          </div>
+                          <input
+                            aria-label="فیلد شرط"
+                            className={`${inputClass} ltr text-right font-mono`}
+                            value={rule.field}
+                            placeholder="prospect.fit_score"
+                            onChange={(e) =>
+                              updateSelectedNode({
+                                config: {
+                                  ...selectedNode.config,
+                                  conditions: {
+                                    ...selectedNode.config.conditions,
+                                    logic: {
+                                      ...selectedNode.config.conditions.logic,
+                                      rules: selectedNode.config.conditions.logic.rules.map((r) =>
+                                        r.id === rule.id ? { ...r, field: e.target.value } : r
+                                      ),
+                                    },
+                                  },
+                                },
+                              })
+                            }
+                          />
+                          <div className="grid grid-cols-2 gap-2">
+                            <select
+                              aria-label="عملگر شرط"
+                              className={`${selectClass} ltr font-mono`}
+                              value={rule.operator}
+                              onChange={(e) =>
+                                updateSelectedNode({
+                                  config: {
+                                    ...selectedNode.config,
+                                    conditions: {
+                                      ...selectedNode.config.conditions,
+                                      logic: {
+                                        ...selectedNode.config.conditions.logic,
+                                        rules: selectedNode.config.conditions.logic.rules.map((r) =>
+                                          r.id === rule.id
+                                            ? { ...r, operator: e.target.value as ConditionOperator }
+                                            : r
+                                        ),
+                                      },
+                                    },
+                                  },
+                                })
+                              }
+                            >
+                              <option value="eq">eq (==)</option>
+                              <option value="neq">neq (!=)</option>
+                              <option value="gt">gt (&gt;)</option>
+                              <option value="gte">gte (&gt;=)</option>
+                              <option value="lt">lt (&lt;)</option>
+                              <option value="lte">lte (&lt;=)</option>
+                              <option value="contains">contains</option>
+                              <option value="exists">exists</option>
+                              <option value="in">in</option>
+                            </select>
+                            {rule.operator !== 'exists' && (
+                              <input
+                                aria-label="مقدار شرط"
+                                className={`${inputClass} ltr text-right font-mono`}
+                                value={
+                                  Array.isArray(rule.value)
+                                    ? rule.value.join(',')
+                                    : String(rule.value ?? '')
+                                }
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  let parsed: WorkflowConditionRule['value'] = raw;
+                                  if (rule.operator === 'in') {
+                                    parsed = raw.split(',').map((s) => s.trim()).filter(Boolean);
+                                  } else if (raw === 'true') {
+                                    parsed = true;
+                                  } else if (raw === 'false') {
+                                    parsed = false;
+                                  } else if (raw !== '' && !Number.isNaN(Number(raw))) {
+                                    parsed = Number(raw);
+                                  }
+                                  updateSelectedNode({
+                                    config: {
+                                      ...selectedNode.config,
+                                      conditions: {
+                                        ...selectedNode.config.conditions,
+                                        logic: {
+                                          ...selectedNode.config.conditions.logic,
+                                          rules: selectedNode.config.conditions.logic.rules.map((r) =>
+                                            r.id === rule.id ? { ...r, value: parsed } : r
+                                          ),
+                                        },
+                                      },
+                                    },
+                                  });
+                                }}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon={<Plus className="w-3.5 h-3.5" />}
+                      onClick={() => {
+                        const newRule: WorkflowConditionRule = {
+                          id: `rule-${Date.now().toString(36)}`,
+                          field: 'prospect.fit_score',
+                          operator: 'gte',
+                          value: 75,
+                        };
+                        updateSelectedNode({
+                          config: {
+                            ...selectedNode.config,
+                            conditions: {
+                              ...selectedNode.config.conditions,
+                              logic: {
+                                ...selectedNode.config.conditions.logic,
+                                rules: [...selectedNode.config.conditions.logic.rules, newRule],
+                              },
+                            },
+                          },
+                        });
+                      }}
+                    >
+                      افزودن قاعده شرطی
+                    </Button>
+
                     {selectedNode.type === 'qualification' && (
                       <FormField label={`حد نصاب امتیاز: ${selectedNode.config.conditions.threshold ?? 75}`}>
                         <input
@@ -1026,19 +1360,38 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
                 )}
 
                 {configTab === 'outputs' && (
-                  <FormField label="ساختار خروجی مورد انتظار (JSON Schema)">
+                  <FormField
+                    label="ساختار خروجی مورد انتظار (JSON Schema)"
+                    error={schemaError || undefined}
+                  >
                     <textarea
-                      rows={6}
+                      rows={8}
                       className={`${inputClass} ltr text-right font-mono`}
-                      value={selectedNode.config.outputs.expectedSchema}
-                      onChange={(e) =>
-                        updateSelectedNode({
-                          config: {
-                            ...selectedNode.config,
-                            outputs: { ...selectedNode.config.outputs, expectedSchema: e.target.value },
-                          },
-                        })
-                      }
+                      value={schemaDraft}
+                      onChange={(e) => {
+                        const text = e.target.value;
+                        setSchemaDraft(text);
+                        try {
+                          const parsed: unknown = JSON.parse(text);
+                          const check = validateJsonSchemaObject(parsed);
+                          if (!check.valid) {
+                            setSchemaError(check.errors.join(' '));
+                            return;
+                          }
+                          setSchemaError('');
+                          updateSelectedNode({
+                            config: {
+                              ...selectedNode.config,
+                              outputs: {
+                                ...selectedNode.config.outputs,
+                                expectedSchema: parsed as JsonSchemaObject,
+                              },
+                            },
+                          });
+                        } catch {
+                          setSchemaError('فرمت JSON معتبر نیست.');
+                        }
+                      }}
                     />
                   </FormField>
                 )}
@@ -1166,9 +1519,14 @@ export function WorkflowCanvas({ workflow }: { workflow: Workflow }) {
           <header className="px-4 py-3 border-b border-[#1f2a38] flex flex-wrap items-center justify-between gap-2 bg-[#0e131a]">
             <div className="text-xs font-semibold text-slate-100">
               گزارش اجرای شبیه‌سازی‌شده — مخاطب:{' '}
-              {state.companies.find((c) => c.id === activeExecution.companyId)?.name ?? 'نامشخص'}
+              {activeExecution.companyId
+                ? state.companies.find((c) => c.id === activeExecution.companyId)?.name ?? 'نامشخص'
+                : activeExecution.contactId
+                  ? state.contacts.find((ct) => ct.id === activeExecution.contactId)?.name ?? 'نامشخص'
+                  : 'نامشخص'}
             </div>
             <div className="flex items-center gap-3 text-[11px] text-slate-400 tabular-nums">
+              <span className="ltr font-mono text-slate-500">{activeExecution.workflowVersionId}</span>
               <span>{activeExecution.steps.length} مرحله</span>
               <StatusBadge
                 label={activeExecution.status === 'completed' ? 'تکمیل شده' : 'در حال اجرا'}
